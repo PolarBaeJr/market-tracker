@@ -105,34 +105,39 @@ def get_fx_rates() -> dict:
 
 
 def get_oil_prices() -> dict:
-    """Yahoo Finance public chart API. WTI = CL=F, Brent = BZ=F."""
+    """FRED daily series. WTI = DCOILWTICO, Brent = DCOILBRENTEU. Needs FRED_API_KEY env var."""
+    import os
+    api_key = os.environ.get("FRED_API_KEY", "").strip()
+    if not api_key:
+        log.warning("FRED_API_KEY not set; skipping oil.")
+        return {}
     out = {}
-    for name, symbol in (("WTI", "CL=F"), ("Brent", "BZ=F")):
+    for name, series_id in (("WTI", "DCOILWTICO"), ("Brent", "DCOILBRENTEU")):
         url = (
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-            "?interval=1d&range=5d"
+            "https://api.stlouisfed.org/fred/series/observations"
+            f"?series_id={series_id}&api_key={api_key}"
+            "&file_type=json&sort_order=desc&limit=10"
         )
         data = fetch_json(url)
-        if not data:
+        if not isinstance(data, dict):
             continue
         try:
-            result = data["chart"]["result"][0]
-            meta = result["meta"]
-            price = float(meta["regularMarketPrice"])
-            # Use the actual previous trading day's close from the closes array
-            closes = result["indicators"]["quote"][0]["close"]
-            valid_closes = [c for c in closes if c is not None]
-            if len(valid_closes) >= 2:
-                prev_day = float(valid_closes[-2])
-            else:
-                prev_day = float(meta["chartPreviousClose"])
+            obs = data.get("observations") or []
+            valid = [o for o in obs if o.get("value") not in (None, ".", "")]
+            if len(valid) < 2:
+                log.warning("FRED %s has fewer than 2 valid observations", name)
+                continue
+            # Observations come in desc order: [today_or_latest, prev, prev-1, ...].
+            today_close = float(valid[0]["value"])
+            prev_close = float(valid[1]["value"])
             out[name] = {
-                "price": round(price, 2),
-                "prev_close": round(prev_day, 2),
-                "change_pct": round((price - prev_day) / prev_day * 100, 2),
+                "price": round(today_close, 2),
+                "prev_close": round(prev_close, 2),
+                "change_pct": round((today_close - prev_close) / prev_close * 100, 2),
+                "as_of": valid[0].get("date"),
             }
-        except (KeyError, TypeError, ValueError, IndexError) as exc:
-            log.warning("Could not parse %s data: %s", name, exc)
+        except (KeyError, ValueError, TypeError) as exc:
+            log.warning("Could not parse FRED %s: %s", name, exc)
     return out
 
 
@@ -358,7 +363,7 @@ def format_report(
         lines.append("  " + _windows_prose(windows or []))
         lines.append("")
 
-        lines.append("Oil Prices (Yahoo Finance):")
+        lines.append("Oil Prices (FRED):")
         if oil:
             for name, info in oil.items():
                 arrow = "+" if info["change_pct"] >= 0 else ""

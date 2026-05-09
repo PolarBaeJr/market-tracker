@@ -112,13 +112,9 @@ export function positionPct(today: number, min: number, max: number): number {
 
 function isUsable(snap: DashboardData | null | undefined): snap is DashboardData {
   if (!snap?.latest || !Array.isArray(snap.series) || snap.series.length === 0) return false;
-  const wti = snap.latest.oil?.WTI?.price;
-  const brent = snap.latest.oil?.Brent?.price;
   const hkdcad = snap.latest.rates?.["HKD/CAD"];
-  if (typeof wti !== "number" || typeof brent !== "number" || typeof hkdcad !== "number") return false;
-  return snap.series.every(
-    (p) => typeof p.cad_hkd === "number" && typeof p.wti === "number" && typeof p.brent === "number"
-  );
+  if (typeof hkdcad !== "number") return false;
+  return snap.series.some((p) => typeof p.cad_hkd === "number");
 }
 
 export async function loadSnapshot(): Promise<{ snapshot: DashboardData }> {

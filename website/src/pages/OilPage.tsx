@@ -48,17 +48,22 @@ function OilCard({
   accent,
 }: {
   symbol: "WTI" | "Brent";
-  data: OilPoint;
+  data: OilPoint | undefined;
   series: SeriesPoint[];
   accent: string;
 }) {
   const key = symbol.toLowerCase() as "wti" | "brent";
-  const last90 = series.slice(-90).map((d) => d[key]);
-  const last30 = series.slice(-30).map((d) => d[key]);
-  const high30 = Math.max(...last30);
-  const low30 = Math.min(...last30);
-  const sign = data.change_pct > 0 ? "+" : data.change_pct < 0 ? "−" : "";
-  const dir = direction(data.change_pct, 0.05);
+  const last90 = series.slice(-90).map((d) => d[key]).filter((v): v is number => typeof v === "number");
+  const last30 = series.slice(-30).map((d) => d[key]).filter((v): v is number => typeof v === "number");
+  const high30 = last30.length ? Math.max(...last30) : null;
+  const low30 = last30.length ? Math.min(...last30) : null;
+  const change = data?.change_pct;
+  const price = data?.price;
+  const prevClose = data?.prev_close;
+  const sign = (change ?? 0) > 0 ? "+" : (change ?? 0) < 0 ? "−" : "";
+  const dir = typeof change === "number" ? direction(change, 0.05) : "flat";
+  const fmtMoney = (v: number | null | undefined) =>
+    typeof v === "number" ? `$${v.toFixed(2)}` : "—";
 
   return (
     <div className="oil-card">
@@ -68,20 +73,26 @@ function OilCard({
           <div className="oil-card__sub">{symbol === "WTI" ? "West Texas Intermediate" : "North Sea benchmark"}</div>
         </div>
         <div className="oil-card__price-block">
-          <div className="oil-card__price num">${data.price.toFixed(2)}</div>
+          <div className="oil-card__price num">{fmtMoney(price)}</div>
           <div className="oil__stat-change" data-direction={dir}>
-            {sign}{Math.abs(data.change_pct).toFixed(2)}% today
+            {typeof change === "number" ? `${sign}${Math.abs(change).toFixed(2)}% today` : "no live tick"}
           </div>
         </div>
       </div>
       <div className="oil-card__spark">
-        <OilSparkline data={last90} color={accent} />
+        {last90.length >= 2 ? (
+          <OilSparkline data={last90} color={accent} />
+        ) : (
+          <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--fg-faint)", fontSize: "var(--type-xs)" }}>
+            no history
+          </div>
+        )}
       </div>
       <div className="oil-card__stats">
-        <div><span>Prev close</span><span className="num">${data.prev_close.toFixed(2)}</span></div>
-        <div><span>30d high</span><span className="num">${high30.toFixed(2)}</span></div>
-        <div><span>30d low</span><span className="num">${low30.toFixed(2)}</span></div>
-        <div><span>30d range</span><span className="num">${(high30 - low30).toFixed(2)}</span></div>
+        <div><span>Prev close</span><span className="num">{fmtMoney(prevClose)}</span></div>
+        <div><span>30d high</span><span className="num">{fmtMoney(high30)}</span></div>
+        <div><span>30d low</span><span className="num">{fmtMoney(low30)}</span></div>
+        <div><span>30d range</span><span className="num">{high30 != null && low30 != null ? `$${(high30 - low30).toFixed(2)}` : "—"}</span></div>
       </div>
     </div>
   );

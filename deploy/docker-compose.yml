@@ -12,6 +12,7 @@ services:
       - fx_monitor_data:/var/lib/fx_monitor
     environment:
       TZ: America/Toronto
+      FRED_API_KEY: ${FRED_API_KEY:-}
 
 volumes:
   fx_monitor_data:

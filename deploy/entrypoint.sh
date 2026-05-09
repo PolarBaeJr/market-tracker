@@ -6,6 +6,8 @@ set -euo pipefail
 {
   echo "export FRED_API_KEY=${FRED_API_KEY:-}"
   echo "export TZ=${TZ:-UTC}"
+  echo "export DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}"
+  echo "export DISCORD_CHANNEL_ID=${DISCORD_CHANNEL_ID:-}"
 } > /app/env
 chmod 0644 /app/env
 

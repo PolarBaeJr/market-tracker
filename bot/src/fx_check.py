@@ -8,6 +8,7 @@ Designed for cron deployment on a Raspberry Pi. Stdlib only.
 import argparse
 import json
 import logging
+import os
 import sys
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timezone
@@ -16,6 +17,7 @@ from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+import alerts
 import snapshot_store
 
 # ----- Configuration -----
@@ -499,6 +501,22 @@ def _run_tick(conn) -> int:
                     "ts": wise.get("fetched_at") or datetime.now(timezone.utc).isoformat(),
                 })
     log.info("Tick: oil=%s wise=%s ticks=%d", "ok" if oil else "miss", "ok" if wise else "miss", ticks_count)
+
+    bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    channel_id = os.environ.get("DISCORD_CHANNEL_ID", "").strip()
+    if bot_token and channel_id:
+        rates_today = today.get("rates") or {}
+        try:
+            fired = alerts.check_and_alert(
+                conn, today_date,
+                rates_today.get("HKD/CAD"),
+                wise.get("effective_rate") if wise else None,
+                bot_token, channel_id,
+            )
+            if fired:
+                log.info("Tick alerts fired: %s", fired)
+        except Exception as exc:
+            log.warning("Tick alert check failed: %s", exc)
     return 0
 
 
@@ -580,6 +598,21 @@ def main(argv: list[str] | None = None) -> int:
             rates, oil, news, prev, wise=wise, windows=windows, max_chars=1900
         )
         post_to_discord(discord_report, DISCORD_WEBHOOK)
+
+    bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    channel_id = os.environ.get("DISCORD_CHANNEL_ID", "").strip()
+    if bot_token and channel_id:
+        try:
+            fired = alerts.check_and_alert(
+                conn, today_date,
+                rates.get("HKD/CAD") if rates else None,
+                wise.get("effective_rate") if wise else None,
+                bot_token, channel_id,
+            )
+            if fired:
+                log.info("Daily alerts fired: %s", fired)
+        except Exception as exc:
+            log.warning("Daily alert check failed: %s", exc)
 
     log.info("Done.")
     return 0

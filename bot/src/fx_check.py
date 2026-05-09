@@ -21,8 +21,6 @@ import snapshot_store
 # ----- Configuration -----
 LOG_DIR = Path.home() / "fx_monitor"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
-SNAPSHOTS_DIR = LOG_DIR / "snapshots"
-SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Optional: paste a Discord webhook URL to receive daily reports in Discord
 DISCORD_WEBHOOK = ""
@@ -245,9 +243,9 @@ def get_news(max_per_query: int = 2) -> list:
 
 
 # ----- Trend comparison -----
-def previous_snapshot() -> dict | None:
+def previous_snapshot(conn) -> dict | None:
     """Most recent snapshot from a prior day, for delta tracking."""
-    return snapshot_store.previous_snapshot(SNAPSHOTS_DIR, date.today())
+    return snapshot_store.previous_snapshot(conn, date.today())
 
 
 def _windows_prose(windows: list[dict]) -> str:
@@ -413,19 +411,8 @@ def post_to_discord(report: str, webhook: str) -> None:
         log.warning("Discord post failed: %s", exc)
 
 
-def _today_snapshot_path() -> Path:
-    today = datetime.now().strftime("%Y%m%d")
-    return SNAPSHOTS_DIR / f"snapshot_{today}.json"
-
-
-def _load_today_snapshot() -> dict | None:
-    p = _today_snapshot_path()
-    if not p.exists():
-        return None
-    try:
-        return json.loads(p.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
+def _load_today_snapshot(conn) -> dict | None:
+    return snapshot_store.load_today_snapshot(conn, date.today())
 
 
 def _quote_prose(amount_hkd: float, rates: dict, wise: dict, windows: list[dict]) -> str:
@@ -466,8 +453,8 @@ def _quote_prose(amount_hkd: float, rates: dict, wise: dict, windows: list[dict]
     return " ".join(parts)
 
 
-def _run_quote(amount_hkd: float) -> int:
-    today_snap = _load_today_snapshot()
+def _run_quote(conn, amount_hkd: float) -> int:
+    today_snap = _load_today_snapshot(conn)
     if today_snap:
         rates = today_snap.get("rates") or {}
         wise = today_snap.get("wise") or {}
@@ -476,7 +463,7 @@ def _run_quote(amount_hkd: float) -> int:
         rates = get_fx_rates()
         wise = get_wise_quote()
         series = snapshot_store.cad_hkd_series(
-            snapshot_store.load_snapshots(SNAPSHOTS_DIR)
+            snapshot_store.load_snapshots(conn)
         )
         today_value = rates.get("HKD/CAD")
         windows = snapshot_store.window_stats(series, today_value, date.today())
@@ -494,8 +481,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    conn = snapshot_store.connect(snapshot_store.default_db_path())
+
     if args.quote is not None:
-        return _run_quote(args.quote)
+        return _run_quote(conn, args.quote)
 
     log.info("Starting daily FX and oil check")
     rates = get_fx_rates()
@@ -509,12 +498,12 @@ def main(argv: list[str] | None = None) -> int:
 
     today_date = date.today()
     series = snapshot_store.cad_hkd_series(
-        snapshot_store.load_snapshots(SNAPSHOTS_DIR)
+        snapshot_store.load_snapshots(conn)
     )
     today_value = rates.get("HKD/CAD") if rates else None
     windows = snapshot_store.window_stats(series, today_value, today_date)
 
-    prev = previous_snapshot()
+    prev = previous_snapshot(conn)
     report = format_report(rates, oil, news, prev, wise=wise, windows=windows)
     log.info("Report:\n%s", report)
 
@@ -526,9 +515,8 @@ def main(argv: list[str] | None = None) -> int:
         "wise": wise,
         "windows": windows,
     }
-    snapshot_file = _today_snapshot_path()
-    snapshot_file.write_text(json.dumps(snapshot, indent=2))
-    log.info("Saved snapshot to %s", snapshot_file)
+    snapshot_store.upsert_snapshot(conn, snapshot)
+    log.info("Saved snapshot for %s to DB", today_date.isoformat())
 
     if DISCORD_WEBHOOK:
         discord_report = format_report(

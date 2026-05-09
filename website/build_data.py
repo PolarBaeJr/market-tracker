@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Build website/public/data/snapshots.json from the bot's snapshot directory.
+Build website/public/data/snapshots.json from the bot's SQLite database.
 Stdlib only.
 """
 
@@ -34,10 +34,10 @@ def _series_entry(d, data: dict) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build snapshots.json for the local dashboard.")
     parser.add_argument(
-        "--snapshots",
+        "--db",
         type=Path,
-        default=snapshot_store.default_snapshots_dir(),
-        help="Snapshot directory (default: ~/fx_monitor/snapshots)",
+        default=snapshot_store.default_db_path(),
+        help="SQLite database path (default: ~/fx_monitor/market.db)",
     )
     parser.add_argument(
         "--out",
@@ -47,7 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    snaps = snapshot_store.load_snapshots(args.snapshots)
+    conn = snapshot_store.connect(args.db)
+    snaps = snapshot_store.load_snapshots(conn)
     series = [_series_entry(d, data) for d, data in snaps]
 
     latest = snaps[-1][1] if snaps else {}

@@ -1,0 +1,31 @@
+FROM python:3.12-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nginx supervisor cron tini ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY bot/ /app/bot/
+COPY website/build_data.py /app/website/build_data.py
+COPY website/dist/ /usr/share/nginx/html/
+
+RUN mkdir -p /usr/share/nginx/html/data \
+ && mkdir -p /var/lib/fx_monitor/snapshots \
+ && ln -sf /var/lib/fx_monitor /root/fx_monitor
+
+COPY deploy/nginx.conf /etc/nginx/nginx.conf
+COPY deploy/supervisord.conf /etc/supervisor/conf.d/market-tracker.conf
+COPY deploy/cron.sh /app/cron.sh
+COPY deploy/run-once.sh /app/run-once.sh
+COPY deploy/entrypoint.sh /app/entrypoint.sh
+COPY deploy/crontab /etc/cron.d/market-tracker
+
+RUN chmod +x /app/cron.sh /app/run-once.sh /app/entrypoint.sh \
+ && chmod 0644 /etc/cron.d/market-tracker \
+ && crontab /etc/cron.d/market-tracker
+
+EXPOSE 80
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/app/entrypoint.sh"]

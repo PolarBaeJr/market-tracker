@@ -45,9 +45,48 @@ function Nav({
   );
 }
 
+function Brand() {
+  return (
+    <div className="topbar__brand">
+      <span className="brand-mark" aria-hidden="true"></span>
+      <span className="brand-name">Market Tracker</span>
+    </div>
+  );
+}
+
+function EmptyState({ message }: { message: string }) {
+  return (
+    <div className="app">
+      <header className="topbar"><Brand /></header>
+      <main>
+        <section className="hero">
+          <div>
+            <div className="hero__pair">No data</div>
+            <p className="page-hero__blurb">{message}</p>
+            <p className="page-hero__blurb" style={{ marginTop: 12 }}>
+              Refresh the snapshot from the website folder:
+            </p>
+            <pre className="num" style={{
+              marginTop: 8,
+              padding: "12px 14px",
+              background: "var(--bg-elev)",
+              border: "1px solid var(--line)",
+              borderRadius: "var(--radius-sm)",
+              color: "var(--fg)",
+              fontSize: "var(--type-sm)",
+            }}>python3 build_data.py</pre>
+            <p className="panel__sub" style={{ marginTop: 12 }}>
+              The bot must have run for at least a few days so there are snapshots in <code>~/fx_monitor/snapshots/</code>.
+            </p>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
 export default function App() {
   const [snapshot, setSnapshot] = useState<DashboardData | null>(null);
-  const [demo, setDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState<PageId>(() => {
     const hash = window.location.hash.replace("#", "");
@@ -57,10 +96,9 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     loadSnapshot()
-      .then(({ snapshot, demo }) => {
+      .then(({ snapshot }) => {
         if (cancelled) return;
         setSnapshot(snapshot);
-        setDemo(demo);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -76,35 +114,13 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [page]);
 
-  if (error) {
-    return (
-      <div className="app">
-        <header className="topbar">
-          <div className="topbar__brand">
-            <span className="brand-mark" aria-hidden="true"></span>
-            <span className="brand-name">Market Tracker</span>
-          </div>
-        </header>
-        <main>
-          <section className="hero">
-            <div>
-              <p className="panel__sub">Could not load snapshot.</p>
-              <p className="num" style={{ color: "var(--negative)" }}>{error}</p>
-            </div>
-          </section>
-        </main>
-      </div>
-    );
-  }
+  if (error) return <EmptyState message={error} />;
 
   if (!snapshot) {
     return (
       <div className="app">
         <header className="topbar">
-          <div className="topbar__brand">
-            <span className="brand-mark" aria-hidden="true"></span>
-            <span className="brand-name">Market Tracker</span>
-          </div>
+          <Brand />
           <span className="topbar__updated">
             <span className="topbar__updated-label">Loading</span>
           </span>
@@ -127,7 +143,7 @@ export default function App() {
         {page === "oil" && <OilPage snapshot={snapshot} />}
         {page === "news" && <NewsPage snapshot={snapshot} />}
       </main>
-      <Footnote demo={demo} />
+      <Footnote />
     </div>
   );
 }

@@ -1,0 +1,180 @@
+{
+  "generated_at": "2026-05-09T07:13:55.207548+00:00",
+  "series": [
+    {
+      "date": "2026-05-09",
+      "cad_hkd": 0.1748,
+      "usd_cad": 1.3686,
+      "wti": null,
+      "brent": null,
+      "wise_mid": 0.174687,
+      "wise_effective": 0.173832
+    }
+  ],
+  "latest": {
+    "timestamp": "2026-05-09T07:12:49.963899+00:00",
+    "rates": {
+      "date": "2026-05-08",
+      "USD/CAD": 1.3686,
+      "HKD/CAD": 0.1748,
+      "CAD/USD": 0.7306736811340055,
+      "CAD/HKD": 5.720823798627002
+    },
+    "oil": {},
+    "news": [
+      {
+        "topic": "USD CAD forecast",
+        "title": "Canadian dollar forecasts more bullish as geopolitical risk ebbs: Reuters poll - Reuters",
+        "source": "",
+        "pub_date": "Thu, 07 May 2026 10:45:43 GMT",
+        "link": "https://news.google.com/rss/articles/CBMisgFBVV95cUxPZ1RuLWRRbDU1bmxpV1I0QTA1QnZKSUdyYXhaUVlqa2gzYWJPOFNuMTVzTTBTcWQwZFNDSzJkN0hSZU9nLUNfUkY0d0o5TGg2UnM5dHZQenR6VERGd0hhUzZNc2t2Y0V5S2FVa1FoNzNwa0R0VGVXejdQREtEOHBYSUZNSVdoZENaQU84NDU1ZVBKTHl2cEhWeElsazBvVHJQbzJiVjVPOXBfOWxiY2dLVWdB?oc=5"
+      },
+      {
+        "topic": "USD CAD forecast",
+        "title": "USD/CAD Forecast: One reason to fade strength, plenty to be cautious - FOREX.com",
+        "source": "",
+        "pub_date": "Thu, 26 Mar 2026 07:00:00 GMT",
+        "link": "https://news.google.com/rss/articles/CBMiswFBVV95cUxQRW9QdzU5TTBUU0tBVTB1TlNXc3NBRk1kU3lSNlFwMTl6eDF2TDNUczdoOS04RVZPb1JfNkdKeFFRRGlwSlhlSmJiSVMxS0VlN3Z2d2JyU0RwZTFneE5GRjFQVTBsdzAyQm91aURnQmViZlFzUFJXV3BpT2lfTHJiVnAzeUExWjN1LURQQ0cyZFBxX1NhQktpVEI0RjVJdEV2cURGbVZDWXBzUzVXQm0xLUVvY9IBvwFBVV95cUxOemtSaHdRN3dwT1JFcUNNRy1ubXUtTThKWFhKSzEzT2cyWlJiVWszdHFsVVA2ZjRtUkcxWVlvaVBVVVRPNkh2aEhsdEZabFFkU080RnFOaUgwYXNlVGN6MFM2Rl91cVl5SVBpYXFCcnppQmV4Y1VpdjhNQ2MzNDlTTUU1UnE4enpZY1hSVlNBcDFYcUtzQVF3UnM4dVpWeEtSYUlhbU9iR2pneGtXWmpiQTMzSWxLTV8wN2x1X3NGYw?oc=5"
+      },
+      {
+        "topic": "Canadian dollar oil",
+        "title": "Market Outlook: Canadian dollar gains as U.S. dollar loses safe-haven appeal - BNN Bloomberg",
+        "source": "",
+        "pub_date": "Fri, 08 May 2026 19:56:15 GMT",
+        "link": "https://news.google.com/rss/articles/CBMi1AFBVV95cUxNdTE1VGhQeTRjcTdvTm5aNVZUWjhsbFRubk5sdXVlaEpNZXpYcmpadFNQS2R0M3VhYlRYZm5xREtpX3JteElXS2ptVmZrMzhrYzRhTVhTVmpyNEVza1AzcUFaQS01ZW4xaGpIWkpQUWgzRWMzeTFmUkhtMVVmMnlvdTBzQnJmNnl3S2ZTVTcyeEhoSXA4ZV9vU1lZS2I1cDRjT2d0WmhKLXl6MmJqTVdINFlucnZwVG4wbEtZdTd4ZTRQU3RkN1Jtcl9xd3NTS1NRcE9hNQ?oc=5"
+      },
+      {
+        "topic": "Canadian dollar oil",
+        "title": "Canadian dollar underperforms G10 peers as jobs data clips BoC rate hike bets - The Globe and Mail",
+        "source": "",
+        "pub_date": "Fri, 08 May 2026 15:53:55 GMT",
+        "link": "https://news.google.com/rss/articles/CBMiugFBVV95cUxPN1JhVTU0Ql9IYWpiM1VwM2tOQVFCWnZST2RIVDJMMXlMbW5Yb1NrOVlLQmZQVldQNWN4YjByQUY3OW5pMWtMQnZXQ3hsV3VZNk02OGEwZWZMVHRMbTN5RUZWck43U1h5SFhRRGJWaFhldElzbjdaZGJtc3lQcHdGVGt5QzJkTnFvUnkzTTdTVE1UOTZ3RVBSLTFyLTB3MGR3OUNIWThWUzVZUXFxYnBoYWp2djBSSTc4M0E?oc=5"
+      },
+      {
+        "topic": "Iran oil Strait Hormuz",
+        "title": "Oil prices rise after US and Iran exchange fire in Hormuz strait - BBC",
+        "source": "",
+        "pub_date": "Fri, 08 May 2026 08:43:55 GMT",
+        "link": "https://news.google.com/rss/articles/CBMiWkFVX3lxTE9pYnROWUJqNWhZS0hHSzNHcEZfcUhkRDdtYU40TFJqUFQxem5Dc2J4T1VZdjlldGkwSXRnbDlueVhvamlaUFB2RDE3OEVONVprOXJidENZcVpyZw?oc=5"
+      },
+      {
+        "topic": "Iran oil Strait Hormuz",
+        "title": "How Iran Is Bypassing the Strait of Hormuz Blockade - Crude Oil Prices Today | OilPrice.com",
+        "source": "",
+        "pub_date": "Thu, 07 May 2026 15:00:00 GMT",
+        "link": "https://news.google.com/rss/articles/CBMioAFBVV95cUxNdjhac01OVDVyMUVMd0puby1pZG5ySVl0b3BkOGp2b3VlRWZtd1BqMktHTVdpOFg5MWY1eURna0RVdUNlNm9hNjVYczl5Q19NX25yLUZPN2dhUkNWaVRqN0RLNXhMQmg4N3VoQ2JMbS0yVnBqVldVUGxEMF8tMk44elljRTNidmJwS3BBdHdxWFUtVW05U19WMnpNLThCd3N10gGmAUFVX3lxTE1fdWdjWHBpUTFBUlNZNEtjOGdITEJxU3NXVk1FU0R1bnhwaGRROGswSnFsMldfX3Rwbk02MVM3Q1JWcG9RS2Y2Q0RMOFNvd2lXdXBtNVFjV21oUGxfdUtrMWZhUXZfcU9FS2lCZUp3V1h6U3RZWDJWd3hyNVdvbDFqV2R5LXNUbnhSdGtocGRJZUxTUFJWdUNjWUNTbVdwTFpSeWpBNmc?oc=5"
+      },
+      {
+        "topic": "Bank of Canada rate decision",
+        "title": "Bank of Canada interest rate announcement and release of the Monetary Policy Report - Bank of Canada",
+        "source": "",
+        "pub_date": "Wed, 29 Apr 2026 07:00:00 GMT",
+        "link": "https://news.google.com/rss/articles/CBMiggFBVV95cUxNdEpndWNPMVhEbnBrc0dZMW1uRDNmaXUyemxCME1Ka0lDU0VyeVJFRlF3YlVfV3oxSjN0TW9uOVdjNTdSeDczU0FRYlRlXy16SnNiUlN5c05BVnJTSnJlWnFXdW96ZTgzY3g1NDFRbVNMcHltSDhWOWw0NTlReXI5SlRB?oc=5"
+      },
+      {
+        "topic": "Bank of Canada rate decision",
+        "title": "Bank of Canada announces latest rate decision amid continuing global turmoil - mpamag.com",
+        "source": "",
+        "pub_date": "Wed, 29 Apr 2026 13:45:16 GMT",
+        "link": "https://news.google.com/rss/articles/CBMi2gFBVV95cUxQOUw2dWtxZWZXZGZNTnBFS1hsVmpwcWVweXo3WTJfZFdGQ3Fad1QzbWl4SURLR2hZVFNuYjlkX2NWSG0yalhzdU8wODdFYlJLSEFjZm0xR28zc2ZRYWtXQk9kZGJwMUlIQzlPb1RtZ2xsREd1Q3VBdGZONFlXbk4zaTllUHFvQUN1WTBIMlFqMUJCX21WcjdwYi1pVGhvM0c1Y1pWdDZFSHJweTQ1Nk1XaFJ0bjVjYlBYOTZMQVBzeWJZZTgxU2E1djFaUDBBaGstUE1USXNMX1dwUQ?oc=5"
+      },
+      {
+        "topic": "Federal Reserve rate cut",
+        "title": "The Federal Reserve is quickly running out of reasons to cut interest rates - CNBC",
+        "source": "",
+        "pub_date": "Fri, 08 May 2026 17:40:14 GMT",
+        "link": "https://news.google.com/rss/articles/CBMisgFBVV95cUxOZU91elR0eEZCNXZ6d0tuQ01WUFBCWjJKbkY2aHlBVnVSc1ZZN21jejZkb0lzTnU2ZndqSnVXMUxTTXM1N0JlbzlLRG9LbWQ0S2FGWDFlZ1FZNUsxNG8ybzNiR0x2UDE0bE9iOVhQeFhCZEFMcWRpNHk4UUFoWTdvMTRmVnZqMHc0Y1NuV09iNGpzM3ZvVW0xeHRaYThuYVRRWHdmeFVaSFFXMEdpNDJ1ZTZR0gG3AUFVX3lxTFBVUVdtamQ2aEhKLThzbjI4QWZCUGthanJRRHBZSEt0cllIdFMzTS1hNnBNWkxySW5SX1lUTEcxRjFRcUZuemhfWGtlT2tWdURONGVmQkdLWWNPVjAwSHJjQ191OW83a3RDOGdFNmhOdmdDTXdjZkRUS1ZiZy1GczU0WmR4dFlnaWpZWVJaRHRQODZPZjg5OXZUOHdTTVhyZ3ZfUWtYelRVcm56bFpCRDVnempXYWJtdw?oc=5"
+      },
+      {
+        "topic": "Federal Reserve rate cut",
+        "title": "U.S. federal funds rate 2026 - Statista",
+        "source": "",
+        "pub_date": "Mon, 04 May 2026 07:00:00 GMT",
+        "link": "https://news.google.com/rss/articles/CBMijwFBVV95cUxPV28taUdoN196T2U5SmpSbXhMUWxqYTJZMWtTakxxbDF0cFRkTldkMi1FTHZtdG1jZ0hVSXFKMnRHNHBxYThjS1VuNXVkcU5CUmhRbDFfcDBscU5VVHhDcE9aR0FXQlBDUUg1a0N0LV9ZeXU0VVBtNG5RUEE5Q1FFaVhIeTFxeXlRd2dJbkpOZw?oc=5"
+      },
+      {
+        "topic": "USMCA trade Canada",
+        "title": "Mexico brings major trade mission to Canada as USMCA review approaches - The Globe and Mail",
+        "source": "",
+        "pub_date": "Thu, 07 May 2026 17:09:30 GMT",
+        "link": "https://news.google.com/rss/articles/CBMimAFBVV95cUxPTDc5OEJYeWZuSEducWxjbks5bVRld29vUzZSNUVwaDc4M1oteWZvZnNheENZaDhtVEQ0MlVmb2V0b3dLb1ZHX3hqR2tYM3I2enJPMjNHY1dMdlNXNDFDVjVzT0lWVXkzcjBzdEJ3VGEtOURjSk8yZG9YUDhGWkRsbDZDTjBldnZ3WXI4c25WODZNVE9OZVBZaA?oc=5"
+      },
+      {
+        "topic": "USMCA trade Canada",
+        "title": "The U.S. Ices Out Canada in Major Trade Pact Negotiations - NOTUS \u2014 News of the United States",
+        "source": "",
+        "pub_date": "Thu, 07 May 2026 14:04:22 GMT",
+        "link": "https://news.google.com/rss/articles/CBMiqAFBVV95cUxNWS1LTnBOSDZKcFI5UDQ1aGxBOVJ3bnNMemVLV09Hc2xJUU5rMWxTUlppa0NRX1J3bW9CMFc3bXFnQ0M5U2ZfLTFBZ2hYQ25tblBtelpXYlUxUGs0bjVKenZxa3VoN0lzQlYyZm42V0l5MEpwUDhzYldKcjc5aGZHU1QxdnNTRVNPd00xWWZWUFJFaEZCaVF5VElQVVB5MkdLWkJkZ2ZRY2U?oc=5"
+      }
+    ],
+    "wise": {
+      "mid_rate": 0.174687,
+      "fee_hkd": 48.93,
+      "send_amount_hkd": 10000,
+      "received_cad": 1738.32,
+      "effective_rate": 0.173832,
+      "is_mid_market": true,
+      "fetched_at": "2026-05-09T07:12:49.685178+00:00"
+    },
+    "windows": [
+      {
+        "days": 7,
+        "available_days": 1,
+        "min": 0.1748,
+        "max": 0.1748,
+        "rank": "best"
+      },
+      {
+        "days": 30,
+        "available_days": 1,
+        "min": 0.1748,
+        "max": 0.1748,
+        "rank": "best"
+      },
+      {
+        "days": 90,
+        "available_days": 1,
+        "min": 0.1748,
+        "max": 0.1748,
+        "rank": "best"
+      },
+      {
+        "days": 365,
+        "available_days": 1,
+        "min": 0.1748,
+        "max": 0.1748,
+        "rank": "best"
+      }
+    ]
+  },
+  "windows": [
+    {
+      "days": 7,
+      "available_days": 1,
+      "min": 0.1748,
+      "max": 0.1748,
+      "rank": "best"
+    },
+    {
+      "days": 30,
+      "available_days": 1,
+      "min": 0.1748,
+      "max": 0.1748,
+      "rank": "best"
+    },
+    {
+      "days": 90,
+      "available_days": 1,
+      "min": 0.1748,
+      "max": 0.1748,
+      "rank": "best"
+    },
+    {
+      "days": 365,
+      "available_days": 1,
+      "min": 0.1748,
+      "max": 0.1748,
+      "rank": "best"
+    }
+  ]
+}

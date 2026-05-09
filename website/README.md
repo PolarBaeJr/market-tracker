@@ -1,23 +1,26 @@
 # Market Tracker dashboard
 
-Local-only dashboard for the snapshots produced by `bot/src/fx_check.py`. No auth, no build step. Stdlib Python plus a single CDN script tag for Chart.js.
+Vite + React + TypeScript + Tailwind + shadcn/ui. Reads bot snapshots from `~/fx_monitor/snapshots/` via `build_data.py`.
 
-## Refresh the data
+## Setup
 
-```bash
-python3 build_data.py
-```
+    npm install
 
-Reads from `~/fx_monitor/snapshots/` (override with `--snapshots PATH`) and writes `public/data/snapshots.json`. Run it after the bot's daily cron, or whenever you want the dashboard to catch up.
+## Refresh data
 
-## Serve
+    python3 build_data.py
 
-```bash
-python3 -m http.server 8000 -d public
-```
+This reads `~/fx_monitor/snapshots/*.json` and writes `public/data/snapshots.json`.
 
-Then open <http://localhost:8000>.
+## Develop
 
-## Notes
+    npm run dev
 
-Local-only, no auth. Pulls snapshots from `~/fx_monitor/snapshots/`. The dashboard renders whatever `build_data.py` produced, so it works offline once the JSON is on disk.
+Open http://localhost:5173. The page fetches `/data/snapshots.json` on mount.
+
+## Build
+
+    npm run build
+    npm run preview
+
+Static output in `dist/`. Local-only, no auth.

@@ -205,11 +205,23 @@ export function positionPct(today: number, min: number, max: number): number {
   return Math.max(0, Math.min(100, ((today - min) / (max - min)) * 100));
 }
 
+function isUsable(snap: DashboardData | null | undefined): snap is DashboardData {
+  if (!snap?.latest || !Array.isArray(snap.series) || snap.series.length === 0) return false;
+  const wti = snap.latest.oil?.WTI?.price;
+  const brent = snap.latest.oil?.Brent?.price;
+  const hkdcad = snap.latest.rates?.["HKD/CAD"];
+  if (typeof wti !== "number" || typeof brent !== "number" || typeof hkdcad !== "number") return false;
+  return snap.series.every(
+    (p) => typeof p.cad_hkd === "number" && typeof p.wti === "number" && typeof p.brent === "number"
+  );
+}
+
 export async function loadSnapshot(): Promise<{ snapshot: DashboardData; demo: boolean }> {
   try {
     const res = await fetch("/data/snapshots.json", { cache: "no-store" });
     if (!res.ok) throw new Error("status " + res.status);
     const json = (await res.json()) as DashboardData;
+    if (!isUsable(json)) throw new Error("snapshot incomplete");
     return { snapshot: json, demo: false };
   } catch {
     return { snapshot: generateMock(), demo: true };

@@ -32,6 +32,19 @@ export type NewsItem = {
   link: string;
 };
 
+export type WiseTick = {
+  ts: string;
+  mid_rate: number | null;
+  effective_rate: number | null;
+  fee_hkd: number | null;
+};
+
+export type WiseHigh = {
+  effective_rate: number;
+  mid_rate: number | null;
+  ts: string;
+};
+
 export type Snapshot = {
   timestamp: string;
   rates: Record<string, number>;
@@ -45,6 +58,8 @@ export type Snapshot = {
     is_mid_market: boolean;
     fetched_at: string;
   };
+  wise_ticks?: WiseTick[];
+  wise_high?: WiseHigh;
   news: NewsItem[];
 };
 

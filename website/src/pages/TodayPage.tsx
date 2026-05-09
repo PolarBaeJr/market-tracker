@@ -21,7 +21,7 @@ export function TodayPage({ snapshot }: Props) {
       <Hero today={today} yesterday={yesterday} wise={latest.wise} windows={windows} />
       <FxHistoryPanel series={series} />
       <div className="row row--split">
-        <WisePanel wise={latest.wise} />
+        <WisePanel wise={latest.wise} wiseHigh={latest.wise_high} wiseTicks={latest.wise_ticks} />
         <OilPanel oil={latest.oil} series={series} />
       </div>
       <NewsPanel news={topNews} compact title="Recent headlines" sub="Top three. See the News tab for everything." />

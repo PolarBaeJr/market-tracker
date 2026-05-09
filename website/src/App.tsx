@@ -95,18 +95,26 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    loadSnapshot()
-      .then(({ snapshot }) => {
-        if (cancelled) return;
-        setSnapshot(snapshot);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-      });
+    const refresh = () => {
+      loadSnapshot()
+        .then(({ snapshot }) => {
+          if (cancelled) return;
+          setSnapshot(snapshot);
+          setError(null);
+        })
+        .catch((e: unknown) => {
+          if (cancelled) return;
+          // Soft-fail on background refresh: keep showing the last good snapshot.
+          if (!snapshot) setError(e instanceof Error ? e.message : String(e));
+        });
+    };
+    refresh();
+    const id = window.setInterval(refresh, 15 * 60 * 1000);
     return () => {
       cancelled = true;
+      window.clearInterval(id);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

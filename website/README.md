@@ -1,6 +1,6 @@
 # Market Tracker dashboard
 
-Vite + React + TypeScript + Tailwind + shadcn/ui. Reads bot snapshots from `~/fx_monitor/snapshots/` via `build_data.py`.
+Vite + React 19 + TypeScript. Charts via Chart.js. Design system in `src/index.css` (Geist fonts, dark-first, hairline aesthetic).
 
 ## Setup
 

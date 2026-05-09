@@ -1,75 +1,133 @@
 import { useEffect, useState } from "react";
-import { Header } from "@/components/Header";
-import { TodayHero } from "@/components/TodayHero";
-import { ChartsRow } from "@/components/ChartsRow";
-import { WiseBreakdown } from "@/components/WiseBreakdown";
-import { Headlines } from "@/components/Headlines";
+import { TopBar } from "@/components/TopBar";
+import { Footnote } from "@/components/Footnote";
+import { TodayPage } from "@/pages/TodayPage";
+import { FxPage } from "@/pages/FxPage";
+import { OilPage } from "@/pages/OilPage";
+import { NewsPage } from "@/pages/NewsPage";
+import { loadSnapshot, pickVerdict } from "@/lib/marketData";
 import type { DashboardData } from "@/types";
 
-type State =
-  | { kind: "loading" }
-  | { kind: "error"; message: string }
-  | { kind: "ok"; data: DashboardData };
+type PageId = "today" | "fx" | "oil" | "news";
+
+const PAGES: PageId[] = ["today", "fx", "oil", "news"];
+
+function Nav({
+  active,
+  onChange,
+  counts,
+}: {
+  active: PageId;
+  onChange: (id: PageId) => void;
+  counts: { news: number };
+}) {
+  const tabs: Array<{ id: PageId; label: string; count?: number }> = [
+    { id: "today", label: "Today" },
+    { id: "fx", label: "FX" },
+    { id: "oil", label: "Oil" },
+    { id: "news", label: "News", count: counts.news },
+  ];
+  return (
+    <nav className="nav" role="tablist" aria-label="Sections">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          role="tab"
+          aria-selected={active === t.id}
+          className="nav__tab"
+          onClick={() => onChange(t.id)}
+        >
+          <span>{t.label}</span>
+          {t.count != null && <span className="nav__count num">{t.count}</span>}
+        </button>
+      ))}
+    </nav>
+  );
+}
 
 export default function App() {
-  const [state, setState] = useState<State>({ kind: "loading" });
+  const [snapshot, setSnapshot] = useState<DashboardData | null>(null);
+  const [demo, setDemo] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState<PageId>(() => {
+    const hash = window.location.hash.replace("#", "");
+    return (PAGES as string[]).includes(hash) ? (hash as PageId) : "today";
+  });
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/data/snapshots.json", { cache: "no-cache" })
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return (await r.json()) as DashboardData;
+    loadSnapshot()
+      .then(({ snapshot, demo }) => {
+        if (cancelled) return;
+        setSnapshot(snapshot);
+        setDemo(demo);
       })
-      .then((data) => {
-        if (!cancelled) setState({ kind: "ok", data });
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          const message = err instanceof Error ? err.message : String(err);
-          setState({ kind: "error", message });
-        }
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : String(e));
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  if (state.kind === "loading") {
+  useEffect(() => {
+    window.location.hash = page;
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [page]);
+
+  if (error) {
     return (
-      <div className="mx-auto max-w-5xl p-8 text-sm text-muted-foreground">
-        Loading.
-      </div>
-    );
-  }
-  if (state.kind === "error") {
-    return (
-      <div className="mx-auto max-w-5xl p-8 text-sm">
-        <p className="text-red-400">Could not load data/snapshots.json.</p>
-        <p className="mt-1 text-muted-foreground">
-          Run <code className="font-mono">python3 build_data.py</code> to
-          generate it. ({state.message})
-        </p>
+      <div className="app">
+        <header className="topbar">
+          <div className="topbar__brand">
+            <span className="brand-mark" aria-hidden="true"></span>
+            <span className="brand-name">Market Tracker</span>
+          </div>
+        </header>
+        <main>
+          <section className="hero">
+            <div>
+              <p className="panel__sub">Could not load snapshot.</p>
+              <p className="num" style={{ color: "var(--negative)" }}>{error}</p>
+            </div>
+          </section>
+        </main>
       </div>
     );
   }
 
-  const { data } = state;
-  const sparseHistory = data.series.length < 7;
+  if (!snapshot) {
+    return (
+      <div className="app">
+        <header className="topbar">
+          <div className="topbar__brand">
+            <span className="brand-mark" aria-hidden="true"></span>
+            <span className="brand-name">Market Tracker</span>
+          </div>
+          <span className="topbar__updated">
+            <span className="topbar__updated-label">Loading</span>
+          </span>
+        </header>
+      </div>
+    );
+  }
+
+  const { generated_at, latest, windows } = snapshot;
+  const verdict = pickVerdict(windows);
+  const counts = { news: (latest.news || []).length };
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
-      <Header generatedAt={data.generated_at} windows={data.windows} />
-      {sparseHistory && (
-        <p className="text-xs text-muted-foreground">
-          Only {data.series.length} day{data.series.length === 1 ? "" : "s"} of
-          history so far.
-        </p>
-      )}
-      <TodayHero data={data} />
-      <ChartsRow series={data.series} />
-      <WiseBreakdown wise={data.latest?.wise ?? {}} />
-      <Headlines news={data.latest?.news ?? []} />
+    <div className="app">
+      <TopBar generatedAt={generated_at} verdict={verdict} />
+      <Nav active={page} onChange={setPage} counts={counts} />
+      <main>
+        {page === "today" && <TodayPage snapshot={snapshot} />}
+        {page === "fx" && <FxPage snapshot={snapshot} />}
+        {page === "oil" && <OilPage snapshot={snapshot} />}
+        {page === "news" && <NewsPage snapshot={snapshot} />}
+      </main>
+      <Footnote demo={demo} />
     </div>
   );
 }

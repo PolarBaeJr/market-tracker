@@ -1,6 +1,5 @@
 export type SeriesPoint = {
   date: string;
-  // build_data.py emits this key as `cad_hkd` but the value is the HKD/CAD rate.
   cad_hkd: number;
   usd_cad: number;
   wti: number;
@@ -9,29 +8,44 @@ export type SeriesPoint = {
   wise_effective: number | null;
 };
 
+export type WindowRank = "best" | "worst" | "median" | null;
+
 export type WindowStat = {
   days: number;
   available_days: number;
-  min: number | null;
-  max: number | null;
-  rank: "best" | "worst" | "median" | null;
+  min: number;
+  max: number;
+  rank: WindowRank;
+};
+
+export type OilPoint = {
+  price: number;
+  prev_close: number;
+  change_pct: number;
+};
+
+export type NewsItem = {
+  topic: string;
+  title: string;
+  source: string;
+  pub_date: string;
+  link: string;
 };
 
 export type Snapshot = {
   timestamp: string;
   rates: Record<string, number>;
-  oil: Record<string, { price: number; prev_close: number; change_pct: number }>;
+  oil: Record<string, OilPoint>;
   wise: {
-    mid_rate?: number;
-    fee_hkd?: number | null;
-    send_amount_hkd?: number;
-    received_cad?: number | null;
-    effective_rate?: number | null;
-    is_mid_market?: boolean;
-    fetched_at?: string;
+    mid_rate: number;
+    fee_hkd: number;
+    send_amount_hkd: number;
+    received_cad: number;
+    effective_rate: number;
+    is_mid_market: boolean;
+    fetched_at: string;
   };
-  news: Array<{ topic: string; title: string; source: string; pub_date: string; link: string }>;
-  windows: WindowStat[];
+  news: NewsItem[];
 };
 
 export type DashboardData = {
@@ -39,4 +53,9 @@ export type DashboardData = {
   series: SeriesPoint[];
   latest: Snapshot;
   windows: WindowStat[];
+};
+
+export type Verdict = {
+  rank: "best";
+  label: string;
 };

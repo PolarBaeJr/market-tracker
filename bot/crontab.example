@@ -1,12 +1,16 @@
-# fx-monitor crontab entry
-# Runs daily at 9:00 AM local time.
-# Replace /home/pi with your actual home directory if different.
+# Sample crontab for running fx-monitor outside Docker.
+# Production deploy uses Docker (see deploy/) and does not read this file.
+# This file documents the equivalent cron lines for a bare-Pi install.
+#
+# Replace /home/pi with your home directory.
 # Run `which python3` to confirm the Python path.
 
-0 9 * * * /usr/bin/python3 /home/pi/fx_monitor/fx_check.py >> /home/pi/fx_monitor/cron.log 2>&1
+# Daily 9:00 AM full run (BoC FX, FRED oil, Wise quote, news, snapshot row).
+0 9 * * * /usr/bin/python3 /home/pi/fx-monitor/bot/src/fx_check.py >> /home/pi/fx_monitor/cron.log 2>&1
 
-# Optional: weekly cleanup of snapshots older than 1 year
-# 0 3 * * 0 find /home/pi/fx_monitor/snapshots -name "snapshot_*.json" -mtime +365 -delete
+# Every 15 minutes: light refresh of oil + Wise; appends intraday wise_ticks
+# and runs Discord alerts. No-op until today's daily snapshot exists.
+*/15 * * * * /usr/bin/python3 /home/pi/fx-monitor/bot/src/fx_check.py --tick >> /home/pi/fx_monitor/cron.log 2>&1
 
-# Optional: refresh the local website data file. Manual run only by default.
-# python3 /path/to/repo/website/build_data.py
+# Optional: refresh the local website data file (reads SQLite, writes JSON).
+# */15 * * * * /usr/bin/python3 /home/pi/fx-monitor/website/build_data.py >> /home/pi/fx_monitor/cron.log 2>&1

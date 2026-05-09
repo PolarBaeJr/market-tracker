@@ -10,7 +10,7 @@ Vite + React 19 + TypeScript. Charts via Chart.js. Design system in `src/index.c
 
     python3 build_data.py
 
-This reads `~/fx_monitor/snapshots/*.json` and writes `public/data/snapshots.json`.
+This reads `~/fx_monitor/market.db` (SQLite) and writes `public/data/snapshots.json`.
 
 ## Develop
 

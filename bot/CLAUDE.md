@@ -1,68 +1,76 @@
 # fx-monitor
 
-Daily monitor for HKD-to-CAD conversion timing. Tracks USD/CAD, CAD/HKD, WTI, and Brent crude prices, plus relevant news headlines. Runs as a cron job on a Raspberry Pi.
+Daily and intraday monitor for HKD-to-CAD conversion timing. Tracks USD/CAD, HKD/CAD, WTI, Brent, a live Wise transfer quote, and relevant news headlines. Deployed as a Docker container on a Raspberry Pi; can also run standalone.
 
 ## Why this exists
 
-The user has HKD funds in HSBC HK and is converting to CAD over several months via Wise. This script provides a daily snapshot of the relevant macro variables to inform conversion timing without needing to manually check rates each day.
+The user has HKD funds in HSBC HK and is converting to CAD over several months via Wise. The bot provides a daily snapshot plus 15-minute Wise/oil ticks of the relevant macro variables to inform conversion timing without needing to manually check rates each day. A static dashboard at `https://market.polardev.org/` visualizes the data; Discord alerts fire on new highs/lows.
 
 ## Architecture
 
-Single-file Python script, standard library only (no `pip install` required, runs on stock Raspberry Pi OS). Three data sources, all free and unauthenticated:
+Stdlib-only Python (no `pip install`). Sources:
 
-- **FX rates**: Bank of Canada Valet API (`https://www.bankofcanada.ca/valet/observations/FXUSDCAD,FXHKDCAD/json?recent=1`). Authoritative daily noon rates published ~16:30 ET each business day.
-- **Oil**: Yahoo Finance public chart API (`https://query1.finance.yahoo.com/v8/finance/chart/CL=F` and `BZ=F`). Real-time futures.
-- **News**: Google News RSS for 6 predefined queries. Headlines only, no full article fetching.
+- **FX rates**: Bank of Canada Valet API. Authoritative daily noon rates published ~16:30 ET each business day. (`https://www.bankofcanada.ca/valet/observations/FXUSDCAD,FXHKDCAD/json?recent=1`)
+- **Oil**: FRED daily series via `https://api.stlouisfed.org/fred/series/observations` (DCOILWTICO for WTI, DCOILBRENTEU for Brent). Requires `FRED_API_KEY` env var. Has a few-day lag.
+- **Wise**: `https://wise.com/gateway/v3/comparisons` (HKD→CAD, 10000 HKD bank-transfer quote). Falls back to `/rates/live` for mid-only on parse failure.
+- **News**: Google News RSS for 6 predefined macro queries.
 
-Outputs:
-- Rolling log: `~/fx_monitor/fx_check.log`
-- Daily JSON snapshot: `~/fx_monitor/snapshots/snapshot_YYYYMMDD.json` (used to compute day-over-day deltas). Keys: `timestamp`, `rates`, `oil`, `news`, `wise` (Wise comparisons quote with mid rate, fee, received CAD, effective rate), `windows` (rolling 7/30/90/365-day rank stats for HKD/CAD).
-- Optional Discord webhook posting (commented out by default; set `DISCORD_WEBHOOK` constant in the script)
+Persistence:
+- **SQLite database** at `~/fx_monitor/market.db` (mounted volume in the container). Tables: `snapshots` (one row per day), `news`, `wise_ticks` (intraday Wise quote captures), `alerts_state` (Discord dedupe).
+- Rolling log: `~/fx_monitor/fx_check.log` and `~/fx_monitor/cron.log`.
 
-Snapshot loading and rolling-window math live in `src/snapshot_store.py`. Both `fx_check.py` and `website/build_data.py` import from it.
+`bot/src/snapshot_store.py` is the SQLite layer. `bot/src/fx_check.py` is the main bot. `bot/src/alerts.py` handles Discord pings. `bot/src/backfill.py` and `bot/src/migrate_to_sqlite.py` are one-shot utilities. `website/build_data.py` reads the DB and writes `snapshots.json` for the dashboard.
 
-## Deployment target
+## Deployment
 
-Raspberry Pi (any model) running Raspberry Pi OS or similar Debian-based Linux. Python 3.10+ required (uses `dict | None` syntax). The Pi already exists and is reachable; the user has SSH access set up.
+The production deploy is **Docker** on the Pi at `/mnt/ssd/deploy/market-tracker/`. The container image bakes `bot/`, `website/dist/`, and `website/build_data.py` together, runs an internal cron (9 AM Toronto daily full run + `*/15` ticks), serves the dashboard via nginx on `127.0.0.1:3020`, and the host's nginx proxies `market.polardev.org` to it.
 
-## Common tasks
+The SSH alias for the Pi is `pi` (configured in `~/.ssh/config`); user `polarbaejr` on `Polars-Raspberrypi`. Don't use `pi@raspberrypi.local`.
 
-When asked to deploy or modify, prefer doing the work over SSH against the Pi rather than copying files manually. Typical workflow:
+Typical workflow when modifying:
 
-1. `scp fx_check.py pi@raspberrypi.local:~/fx_monitor/fx_check.py`
-2. `ssh pi@raspberrypi.local "python3 ~/fx_monitor/fx_check.py"` to test
-3. `ssh pi@raspberrypi.local "crontab -l"` to inspect existing cron, then update if needed
+1. Edit locally.
+2. `rsync -av bot/ pi:/mnt/ssd/deploy/market-tracker/bot/ --exclude __pycache__`
+3. `ssh pi 'cd /mnt/ssd/deploy/market-tracker/deploy && docker compose build && docker compose --env-file .env up -d'`
 
-When asked to add features, common requests are likely to be:
-- **Threshold alerts**: post to Discord only when CAD/HKD crosses a target value
-- **Weekly summary**: aggregate the daily snapshots into a Sunday digest
-- **Trend chart**: render saved snapshots as a chart (matplotlib would require pip install; prefer ASCII or generated SVG to stay stdlib-only)
-- **Additional pairs**: GBP, EUR, JPY are easy to add (extend the BoC Valet URL with `FXGBPCAD`, etc.)
+For a website dist update, also `npm run build` in `website/` and rsync `website/dist/`.
 
-## Configuration points
+The Pi's `.env` (mode 600, gitignored) holds `FRED_API_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`. Don't paste tokens into git.
 
-All in `fx_check.py` near the top:
-- `LOG_DIR`: where logs and snapshots live (default `~/fx_monitor`)
-- `DISCORD_WEBHOOK`: leave blank to skip Discord posting
-- `NEWS_QUERIES`: list of Google News search terms
+## Common tasks / feature requests
+
+- **Threshold alerts** beyond the existing high/low detection: extend `bot/src/alerts.py`.
+- **Weekly digest**: aggregate snapshots from SQLite into a Sunday post.
+- **Trend chart**: the dashboard already does this via Chart.js. ASCII charts in Discord would need new code.
+- **Additional FX pairs**: extend the BoC Valet URL with `FXGBPCAD` etc. and add columns to the SQLite schema.
+
+## Configuration
+
+- Constants in `bot/src/fx_check.py`: `LOG_DIR`, `DISCORD_WEBHOOK` (legacy daily-report webhook, separate from the bot-token alerts), `NEWS_QUERIES`, `WISE_SEND_AMOUNT_HKD`.
+- Env vars (provided via the container): `FRED_API_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`, `TZ`.
 
 ## Things to keep in mind
 
-- Stay stdlib-only unless there's a strong reason to add a dependency. The Pi may not have pip easily available, and the simplicity is part of the design.
-- The BoC API publishes the previous day's noon rate, so a 9 AM cron run sees yesterday's official rate. For intraday spot, swap to Frankfurter API (`https://api.frankfurter.app/latest?from=CAD&to=USD,HKD`) or Yahoo Finance.
-- Yahoo's chart endpoint occasionally 429s if hit hard. Once-daily is fine.
-- Google News RSS sometimes returns empty for individual queries. The script handles this gracefully.
+- Stay stdlib-only. Simplicity is part of the design.
+- BoC publishes the previous day's noon rate, so a 9 AM cron run sees yesterday's official rate. The dashboard's HKD/CAD is the BoC daily; intraday movement comes from Wise quotes.
+- Wise quote endpoint is unofficial; can break. Code falls back gracefully.
+- Yahoo's chart endpoint is no longer used (rate-limits Pi-class IPs); we switched to FRED.
+- Google News RSS sometimes returns empty for individual queries. The script handles this.
+- Discord alerts dedupe by day for HKD/CAD scopes and by hour for the Wise effective scope.
 - The user prefers prose over bullet points and dislikes em dashes in chat output. This applies to any reports or notifications the script generates that the user will read.
 
 ## Testing
 
 ```bash
-# Dry run (no Discord post even if webhook is set)
-python3 fx_check.py
+# Dry run locally (writes to ~/fx_monitor/market.db)
+python3 bot/src/fx_check.py
 
-# Inspect today's snapshot
-cat ~/fx_monitor/snapshots/snapshot_$(date +%Y%m%d).json | python3 -m json.tool
+# CLI quote
+python3 bot/src/fx_check.py --quote 5000
 
-# Tail the rolling log
-tail -f ~/fx_monitor/fx_check.log
+# Inspect the DB
+sqlite3 ~/fx_monitor/market.db 'SELECT date, hkd_cad, wise_effective_rate FROM snapshots ORDER BY date DESC LIMIT 10;'
+
+# Tail the rolling log on the Pi
+ssh pi 'docker exec market-tracker tail -f /var/lib/fx_monitor/cron.log'
 ```

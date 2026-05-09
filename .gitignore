@@ -13,3 +13,5 @@ deploy/.env
 coverage/
 *.local
 .vite/
+__pycache__/
+*.pyc

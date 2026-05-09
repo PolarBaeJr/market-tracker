@@ -1,10 +1,4 @@
-import type {
-  DashboardData,
-  SeriesPoint,
-  Verdict,
-  WindowRank,
-  WindowStat,
-} from "@/types";
+import type { DashboardData, Verdict, WindowStat } from "@/types";
 
 export class SnapshotUnavailableError extends Error {
   constructor(message: string) {
@@ -56,34 +50,6 @@ export function direction(n: number, eps = 0): "up" | "down" | "flat" {
   if (n > eps) return "up";
   if (n < -eps) return "down";
   return "flat";
-}
-
-function round(n: number, places: number): number {
-  const k = Math.pow(10, places);
-  return Math.round(n * k) / k;
-}
-
-export function computeWindows(series: SeriesPoint[]): WindowStat[] {
-  const want = [7, 30, 90, 365];
-  const today = series[series.length - 1].cad_hkd;
-  const out: WindowStat[] = [];
-  for (const days of want) {
-    const slice = series.slice(-days);
-    const values = slice.map((d) => d.cad_hkd);
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    let rank: WindowRank = "median";
-    if (today >= max - 1e-9) rank = "best";
-    else if (today <= min + 1e-9) rank = "worst";
-    out.push({
-      days,
-      available_days: slice.length,
-      min: round(min, 5),
-      max: round(max, 5),
-      rank,
-    });
-  }
-  return out;
 }
 
 export function pickVerdict(windows: WindowStat[]): Verdict | null {

@@ -1,94 +1,88 @@
 # fx-monitor
 
-Daily Raspberry Pi cron job that tracks USD/CAD, CAD/HKD, WTI, Brent, and relevant FX news. Stdlib-only Python.
-
-## Quick start
-
-```bash
-git clone <this-repo> ~/fx-monitor
-cd ~/fx-monitor
-./install.sh
-```
-
-The installer copies the script to `~/fx_monitor/`, runs a smoke test, and offers to add a crontab entry.
+Daily and intraday monitor for HKD-to-CAD conversion timing. Stdlib-only Python. Production deploy is Docker on a Raspberry Pi; the dashboard at `https://market.polardev.org/` reads the same SQLite database.
 
 ## What it does
 
-Once a day, fetches:
+- **9 AM Toronto** (cron in container): full run. Pulls BoC FX, FRED oil, a Wise quote, and Google News headlines. Writes today's row to SQLite.
+- **Every 15 minutes** (cron tick): refreshes Wise effective rate and oil. Appends to the intraday `wise_ticks` table when the quote moves. Tracks today's high water mark on Wise effective.
+- **Discord bot** (alerts): pings on new HKD/CAD highs/lows across 7d / 30d / 90d / 365d / all-time scopes, and on new Wise effective extremes. Deduped per day for FX, per hour for Wise.
 
-1. **Exchange rates** from the Bank of Canada (USD/CAD, HKD/CAD, derived CAD/HKD)
-2. **Oil prices** from Yahoo Finance (WTI front-month CL=F, Brent BZ=F)
-3. **Wise quote** for a 10000 HKD to CAD bank-funded transfer, including the effective rate after fees
-4. **News headlines** from Google News RSS across 6 macro topics
+## Storage
 
-Each snapshot also records rolling-window context (best, worst, or median HKD/CAD across the last 7, 30, 90, and 365 days) so you can tell at a glance whether today is a good day to convert.
+Single SQLite database at `~/fx_monitor/market.db` (mounted volume in the container). Tables:
+- `snapshots` — one row per day with FX, oil, Wise headline, news count.
+- `news` — headlines per day.
+- `wise_ticks` — intraday Wise quote captures.
+- `alerts_state` — Discord dedupe.
 
-Outputs a plain-text report to a rolling log, saves a JSON snapshot for trend tracking, and optionally posts to a Discord webhook.
+WAL mode so tick writes don't block the dashboard's reads.
 
-See `../website/` for a local dashboard that visualizes the snapshots.
+## Deployment
+
+The production deploy is **Docker on the Pi**. From the repo root:
+
+```bash
+rsync -av bot/ pi:/mnt/ssd/deploy/market-tracker/bot/ --exclude __pycache__
+ssh pi 'cd /mnt/ssd/deploy/market-tracker/deploy && docker compose build && docker compose --env-file .env up -d'
+```
+
+The Pi's `.env` holds `FRED_API_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`. Don't commit it.
 
 ## Configuration
 
-Edit the constants near the top of `fx_check.py`:
+Constants in `src/fx_check.py`:
 
-| Constant | Default | Purpose |
-|---|---|---|
-| `LOG_DIR` | `~/fx_monitor` | Where logs and snapshots live |
-| `DISCORD_WEBHOOK` | `""` | Discord webhook URL for notifications (optional) |
-| `NEWS_QUERIES` | 6 macro topics | Google News RSS search terms |
+| Constant | Purpose |
+|---|---|
+| `LOG_DIR` | Where logs live (default `~/fx_monitor`) |
+| `DISCORD_WEBHOOK` | Optional webhook for the legacy daily report (separate from alert bot) |
+| `NEWS_QUERIES` | Google News RSS search terms |
+| `WISE_SEND_AMOUNT_HKD` | Sample amount for the Wise quote (default 10000) |
 
-## Files
+Required env vars (provided by `deploy/.env` on the Pi):
 
-```
-bot/
-├── CLAUDE.md           Context for Claude Code when iterating on this
-├── README.md           This file
-├── src/
-│   └── fx_check.py     The script
-├── install.sh          One-shot installer for Raspberry Pi
-└── crontab.example     Sample cron entry
-```
+| Var | Purpose |
+|---|---|
+| `FRED_API_KEY` | St Louis Fed API key for oil |
+| `DISCORD_BOT_TOKEN` | Bot token for alert pings |
+| `DISCORD_CHANNEL_ID` | Channel to post alerts to |
+| `TZ` | Container timezone (defaults to `America/Toronto`) |
 
-## Manual install
+## CLI
 
-If you don't want to use `install.sh`:
-
-```bash
-mkdir -p ~/fx_monitor
-cp src/fx_check.py ~/fx_monitor/
-chmod +x ~/fx_monitor/fx_check.py
-python3 ~/fx_monitor/fx_check.py    # smoke test
-crontab -e                          # paste line from crontab.example
-```
-
-## Adding Discord notifications
-
-1. In your Discord server, go to a channel's settings, Integrations, Webhooks, New Webhook
-2. Copy the webhook URL
-3. Edit `~/fx_monitor/fx_check.py` and set `DISCORD_WEBHOOK = "https://discord.com/api/webhooks/..."`
-4. Test with `python3 ~/fx_monitor/fx_check.py`
-
-## Quote tool
-
-Convert a specific HKD amount using today's BoC rate and Wise's effective rate, in one prose paragraph. No snapshot is written and Discord is not pinged.
+Quote conversion using today's rates:
 
 ```bash
 python3 src/fx_check.py --quote 5000
 ```
 
-If today's snapshot already exists it is reused; otherwise the BoC and Wise endpoints are called directly.
-
-## Inspecting output
+Light tick-only run (oil + Wise refresh, no news, no daily snapshot rewrite):
 
 ```bash
-tail -f ~/fx_monitor/fx_check.log                                  # live logs
-ls ~/fx_monitor/snapshots/                                         # all snapshots
-cat ~/fx_monitor/snapshots/snapshot_$(date +%Y%m%d).json | jq .    # today's data
+python3 src/fx_check.py --tick
 ```
+
+Full daily run:
+
+```bash
+python3 src/fx_check.py
+```
+
+## Inspecting data
+
+On the Pi:
+
+```bash
+ssh pi 'docker exec market-tracker tail -f /var/lib/fx_monitor/cron.log'
+ssh pi 'docker exec market-tracker sqlite3 /var/lib/fx_monitor/market.db "SELECT date, hkd_cad, wise_effective_rate FROM snapshots ORDER BY date DESC LIMIT 10;"'
+```
+
+The dashboard JSON is written to `/usr/share/nginx/html/data/snapshots.json` inside the container after every cron run.
 
 ## Notes
 
-- Requires Python 3.10+ for type union syntax (`dict | None`).
-- All data sources are free and unauthenticated. No API keys.
-- BoC publishes the previous day's noon rate around 16:30 ET, so 9 AM cron sees yesterday's official rate. Use Frankfurter or Yahoo Finance if you need intraday spot.
-- Snapshots accumulate forever. Add a `find ~/fx_monitor/snapshots -mtime +365 -delete` cron entry if you care.
+- Python 3.10+ required (uses `dict | None` syntax).
+- BoC publishes the prior business day's noon rate, so a 9 AM cron run sees yesterday's official rate. Wise gives intraday movement.
+- Yahoo's chart endpoint rate-limits Pi-class IPs; we use FRED instead. FRED's series have a 1-3 day publication lag.
+- The Wise gateway endpoint is unofficial; the code degrades gracefully if it changes.

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Market Tracker</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header>
+    <h1>Market Tracker</h1>
+    <span id="generated-at"></span>
+  </header>
+
+  <main>
+    <section id="today" class="panel">
+      <h2>Today</h2>
+      <div class="grid">
+        <div>
+          <h3>FX (Bank of Canada)</h3>
+          <p id="today-fx">Loading...</p>
+        </div>
+        <div>
+          <h3>Wise quote</h3>
+          <p id="today-wise">Loading...</p>
+        </div>
+        <div>
+          <h3>Oil</h3>
+          <p id="today-oil">Loading...</p>
+        </div>
+        <div>
+          <h3>Rolling-window context</h3>
+          <p id="today-windows">Loading...</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="charts" class="panel">
+      <h2>History</h2>
+      <div class="grid">
+        <div class="chart-cell">
+          <h3>HKD/CAD</h3>
+          <canvas id="fx-chart"></canvas>
+        </div>
+        <div class="chart-cell">
+          <h3>WTI and Brent</h3>
+          <canvas id="oil-chart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <section id="news" class="panel">
+      <h2>Headlines</h2>
+      <div id="news-body">Loading...</div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+  <script src="js/dashboard.js"></script>
+</body>
+</html>

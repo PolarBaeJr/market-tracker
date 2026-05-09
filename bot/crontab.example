@@ -1,0 +1,12 @@
+# fx-monitor crontab entry
+# Runs daily at 9:00 AM local time.
+# Replace /home/pi with your actual home directory if different.
+# Run `which python3` to confirm the Python path.
+
+0 9 * * * /usr/bin/python3 /home/pi/fx_monitor/fx_check.py >> /home/pi/fx_monitor/cron.log 2>&1
+
+# Optional: weekly cleanup of snapshots older than 1 year
+# 0 3 * * 0 find /home/pi/fx_monitor/snapshots -name "snapshot_*.json" -mtime +365 -delete
+
+# Optional: refresh the local website data file. Manual run only by default.
+# python3 /path/to/repo/website/build_data.py

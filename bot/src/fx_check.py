@@ -458,6 +458,50 @@ def _quote_prose(amount_hkd: float, rates: dict, wise: dict, windows: list[dict]
     return " ".join(parts)
 
 
+def _run_tick(conn) -> int:
+    """Lightweight refresh: only oil + Wise. Merged into today's snapshot.
+    Also appends to wise_ticks when the rate changes and tracks wise_high."""
+    log.info("Tick: refreshing oil + Wise")
+    today_date = date.today()
+    today = _load_today_snapshot(conn)
+    if today is None:
+        log.warning("No today snapshot; deferring tick until daily run creates one.")
+        return 0
+    oil = get_oil_prices()
+    wise = get_wise_quote()
+    if oil:
+        snapshot_store.update_oil(conn, today_date, oil)
+    ticks_count = len(today.get("wise_ticks") or [])
+    if wise:
+        snapshot_store.update_wise_live(conn, today_date, wise)
+        ticks = today.get("wise_ticks") or []
+        eff = wise.get("effective_rate")
+        mid = wise.get("mid_rate")
+        last_eff = ticks[-1].get("effective_rate") if ticks else None
+        last_mid = ticks[-1].get("mid_rate") if ticks else None
+        # Only record when the quote actually moved (avoid storing 96 identical ticks/day).
+        if eff != last_eff or mid != last_mid:
+            tick_row = {
+                "ts": wise.get("fetched_at") or datetime.now(timezone.utc).isoformat(),
+                "mid_rate": mid,
+                "effective_rate": eff,
+                "fee_hkd": wise.get("fee_hkd"),
+            }
+            snapshot_store.append_wise_tick(conn, tick_row, today_date)
+            ticks_count += 1
+        if isinstance(eff, (int, float)):
+            high = today.get("wise_high") or {}
+            cur_high_eff = high.get("effective_rate")
+            if cur_high_eff is None or eff > cur_high_eff:
+                snapshot_store.update_wise_high(conn, today_date, {
+                    "effective_rate": eff,
+                    "mid_rate": mid,
+                    "ts": wise.get("fetched_at") or datetime.now(timezone.utc).isoformat(),
+                })
+    log.info("Tick: oil=%s wise=%s ticks=%d", "ok" if oil else "miss", "ok" if wise else "miss", ticks_count)
+    return 0
+
+
 def _run_quote(conn, amount_hkd: float) -> int:
     today_snap = _load_today_snapshot(conn)
     if today_snap:
@@ -484,12 +528,20 @@ def main(argv: list[str] | None = None) -> int:
         metavar="AMOUNT",
         help="Print BoC and Wise-effective CAD conversion for AMOUNT HKD and exit.",
     )
+    parser.add_argument(
+        "--tick",
+        action="store_true",
+        help="Refresh only oil + Wise on today's snapshot. No BoC, no news, no Discord.",
+    )
     args = parser.parse_args(argv)
 
     conn = snapshot_store.connect(snapshot_store.default_db_path())
 
     if args.quote is not None:
         return _run_quote(conn, args.quote)
+
+    if args.tick:
+        return _run_tick(conn)
 
     log.info("Starting daily FX and oil check")
     rates = get_fx_rates()

@@ -140,20 +140,50 @@ def patch_message(channel_id: str, message_id: str, bot_token: str,
                 bot_token, _msg_body(content, components, embeds)) is not None
 
 
-def build_alert_components(ymd: str) -> list[dict]:
-    """Action row shown under every live alerts message."""
-    return [{
-        "type": 1,  # ACTION_ROW
+def build_alert_components(ymd: str, page: int = 0, total_pages: int = 1,
+                            has_filter: bool = False) -> list[dict]:
+    """Action row(s) under every live alerts message. We always show
+    Refresh + Filter; Prev/Next appear only when the snapshot spans more
+    than one page."""
+    row1 = {
+        "type": 1,
         "components": [
-            {
-                "type": 2,  # BUTTON
-                "style": 2,  # secondary
-                "label": "Refresh",
-                "custom_id": f"alerts_refresh:{ymd}",
-                "emoji": {"name": "🔄"},
-            },
+            {"type": 2, "style": 2, "label": "Refresh",
+             "custom_id": f"alerts_refresh:{ymd}",
+             "emoji": {"name": "🔄"}},
+            {"type": 2, "style": 1 if has_filter else 2, "label": "Filter",
+             "custom_id": f"alerts_filter:{ymd}",
+             "emoji": {"name": "🔍"}},
+            *([{"type": 2, "style": 4, "label": "Clear filter",
+                "custom_id": f"alerts_clear_filter:{ymd}"}]
+              if has_filter else []),
         ],
-    }]
+    }
+    rows = [row1]
+    if total_pages > 1:
+        rows.append({
+            "type": 1,
+            "components": [
+                {"type": 2, "style": 2, "label": "◀ Prev",
+                 "custom_id": f"alerts_page:{ymd}:{page - 1}",
+                 "disabled": page <= 0},
+                {"type": 2, "style": 2,
+                 "label": f"Page {page + 1} / {total_pages}",
+                 "custom_id": f"alerts_page_noop:{ymd}", "disabled": True},
+                {"type": 2, "style": 2, "label": "Next ▶",
+                 "custom_id": f"alerts_page:{ymd}:{page + 1}",
+                 "disabled": page >= total_pages - 1},
+            ],
+        })
+    return rows
+
+
+def _filter_key(channel_id: str, ymd: str) -> str:
+    return f"alert_filter:{channel_id}:{ymd}"
+
+
+def _page_key(channel_id: str, ymd: str) -> str:
+    return f"alert_page:{channel_id}:{ymd}"
 
 
 def broadcast(channels, bot_token: str, content: str) -> bool:
@@ -179,19 +209,67 @@ def broadcast_embed(channels, bot_token: str, embed: dict) -> bool:
     return any_ok
 
 
-def broadcast_live(conn, channels, bot_token: str, embed: dict,
-                   ymd: str) -> bool:
-    """Edit today's alerts embed in place per channel; create on first
-    call. Message ids cached in settings so subsequent ticks PATCH the
-    same message. Each message carries the refresh button."""
-    components = build_alert_components(ymd)
-    embeds = [embed]
+def _render_for_channel(conn, channel_id: str, snaps: list[dict],
+                        today_date) -> tuple[dict, int, bool]:
+    """Per-channel rendering since each channel can hold its own filter
+    and page selection."""
+    ymd = today_date.isoformat()
+    filter_q = snapshot_store.get_setting(conn, _filter_key(channel_id, ymd)) or None
+    page_str = snapshot_store.get_setting(conn, _page_key(channel_id, ymd)) or "0"
+    try:
+        page = int(page_str)
+    except ValueError:
+        page = 0
+    embed, total = _render_snapshots(snaps, today_date, page=page,
+                                     filter_q=filter_q)
+    return embed, total, bool(filter_q)
+
+
+def broadcast_live(conn, channels, bot_token: str, _embed_unused,
+                   ymd: str, snaps: list[dict] | None = None,
+                   today_date=None) -> bool:
+    """Edit today's alerts embed in place per channel. snaps is the
+    pre-built snapshot list (so we don't recompute per channel); each
+    channel may have its own filter/page state."""
+    if snaps is None or today_date is None:
+        # Legacy single-embed path: caller passed a prebuilt embed.
+        embeds = [_embed_unused] if _embed_unused else None
+        if embeds is None:
+            return False
+        components = build_alert_components(ymd)
+        any_ok = False
+        for ch in channels:
+            key = f"alert_msg:{ch}:{ymd}"
+            msg_id = snapshot_store.get_setting(conn, key)
+            if msg_id and patch_message(ch, msg_id, bot_token, content="",
+                                        components=components, embeds=embeds):
+                any_ok = True
+                continue
+            new_id = post_and_get_id(ch, bot_token,
+                                     components=components, embeds=embeds)
+            if new_id:
+                with conn:
+                    snapshot_store.set_setting(conn, key, new_id)
+                any_ok = True
+        return any_ok
+
     any_ok = False
     for ch in channels:
+        embed, total, has_filter = _render_for_channel(
+            conn, ch, snaps, today_date)
+        # Recompute page after rendering (snapshot count may have shrunk).
+        try:
+            page = int(snapshot_store.get_setting(conn, _page_key(ch, ymd)) or "0")
+        except ValueError:
+            page = 0
+        components = build_alert_components(ymd, page=page,
+                                            total_pages=total,
+                                            has_filter=has_filter)
+        embeds = [embed]
         key = f"alert_msg:{ch}:{ymd}"
         msg_id = snapshot_store.get_setting(conn, key)
-        if msg_id and patch_message(ch, msg_id, bot_token,
-                                    content="", components=components, embeds=embeds):
+        if msg_id and patch_message(ch, msg_id, bot_token, content="",
+                                    components=components, embeds=embeds):
             any_ok = True
             continue
         new_id = post_and_get_id(ch, bot_token,
@@ -729,44 +807,48 @@ def _pct(a, b) -> float | None:
 
 
 def _format_snapshot_line(s: dict) -> str:
+    """A single markdown line per entity. Lets Discord wrap on word
+    boundaries instead of mid-cell, which is what broke the look in the
+    code-block format."""
     name = s["name"]
-    if len(name) > _NAME_W:
-        name = name[:_NAME_W - 1] + "…"
     cur = _short_val(s.get("current"), s.get("currency"))
-    cur_cell = f"{cur} {s.get('currency') or ''}".strip()
+    cur_cell = f"`{cur}{(' ' + s.get('currency')) if s.get('currency') else ''}`"
 
     peak = s.get("peak")
     peak_pct = _pct(s.get("current"), peak)
     vs_prev = _pct(s.get("current"), s.get("prev_close"))
 
-    # Color: red below peak by > 0.05%, green at peak, yellow tiny pullback.
     if peak_pct is None or abs(peak_pct) < 0.005:
-        color = "\x1b[1;32m"  # at the peak — green
-        arrow = "↑"
+        icon = "🟢"
     elif peak_pct < -0.5:
-        color = "\x1b[1;31m"  # well off the peak — red
-        arrow = "↓"
+        icon = "🔴"
     else:
-        color = "\x1b[1;33m"  # mild pullback — yellow
-        arrow = "→"
+        icon = "🟡"
 
-    line1 = f"{color}{arrow} {name:<{_NAME_W}}{_ANSI_RESET}  {cur_cell}"
-
-    detail_parts = []
-    if peak is not None and peak != s.get("current"):
-        detail_parts.append(f"peak {_short_val(peak, None)} "
-                            f"({peak_pct:+.2f}%)" if peak_pct is not None
-                            else f"peak {_short_val(peak, None)}")
+    parts = [f"{icon} **{name}** {cur_cell}"]
+    if peak is not None and peak_pct is not None and abs(peak_pct) > 1e-6:
+        parts.append(f"peak `{_short_val(peak, None)}` ({peak_pct:+.2f}%)")
     if vs_prev is not None:
-        detail_parts.append(f"vs yest {vs_prev:+.2f}%")
+        parts.append(f"vs yest {vs_prev:+.2f}%")
     if s.get("markers"):
-        detail_parts.append("· " + ", ".join(s["markers"][:3]))
-    line2 = "    " + "   ".join(detail_parts) if detail_parts else ""
-
-    return line1 if not line2 else f"{line1}\n{line2}"
+        parts.append(", ".join(s["markers"][:3]))
+    return " · ".join(parts)
 
 
-def _render_snapshots(snaps: list[dict], today_date) -> dict:
+def _render_snapshots(snaps: list[dict], today_date,
+                      page: int = 0, filter_q: str | None = None,
+                      ) -> tuple[dict, int]:
+    """Render the snapshot embed. Returns (embed, total_pages).
+
+    Each entity is one markdown line so Discord wraps naturally. We page
+    snapshots when there are too many to fit Discord's 6000-char embed
+    cap. `filter_q` substring-matches against name and category."""
+    if filter_q:
+        needle = filter_q.lower()
+        snaps = [s for s in snaps
+                 if needle in (s.get("name") or "").lower()
+                 or needle in (s.get("category") or "").lower()]
+
     by_cat: dict[str, list[dict]] = {}
     for s in snaps:
         by_cat.setdefault(s["category"], []).append(s)
@@ -778,11 +860,36 @@ def _render_snapshots(snaps: list[dict], today_date) -> dict:
             continue
         items.sort(key=lambda s: s["name"])
         emoji = CATEGORY_EMOJI.get(cat, "")
+        # Wrap each line so the markdown bold + inline-code render in the
+        # field naturally and Discord can word-wrap on long lines.
         body = "\n".join(_format_snapshot_line(s) for s in items)
-        value = f"```ansi\n{body}\n```"
-        if len(value) > 1024:
-            value = value[:1018] + "\n...```"
-        fields.append({"name": f"{emoji} {cat}", "value": value, "inline": False})
+        if len(body) > 1024:
+            body = body[:1018] + "\n…"
+        fields.append({"name": f"{emoji} {cat}", "value": body, "inline": False})
+
+    # Paginate fields if they don't fit in one embed's 25-field cap or
+    # 6000-char total cap.
+    MAX_FIELDS_PER_PAGE = 6
+    pages: list[list[dict]] = []
+    cur: list[dict] = []
+    cur_chars = 0
+    for f in fields:
+        chars = len(f["name"]) + len(f["value"])
+        if (len(cur) >= MAX_FIELDS_PER_PAGE or
+                cur_chars + chars > 5500):
+            pages.append(cur)
+            cur = []
+            cur_chars = 0
+        cur.append(f)
+        cur_chars += chars
+    if cur:
+        pages.append(cur)
+    if not pages:
+        pages = [[]]
+
+    total = len(pages)
+    page = max(0, min(page, total - 1))
+    page_fields = pages[page]
 
     # Embed color: green if all snapshots are at peak, red if anything is
     # below the previous close, yellow otherwise.
@@ -800,14 +907,21 @@ def _render_snapshots(snaps: list[dict], today_date) -> dict:
              else 0x57F287 if all_at_peak
              else 0xFEE75C)
 
-    return {
+    footer_text = "Live state · auto-updates each tick"
+    if total > 1:
+        footer_text += f" · Page {page + 1} of {total}"
+    if filter_q:
+        footer_text += f" · filter “{filter_q}”"
+
+    embed = {
         "title": "📊 Live Market Snapshot",
         "description": today_date.strftime("%A · %b %d, %Y"),
         "color": color,
-        "fields": fields,
-        "footer": {"text": "Live state · auto-updates each tick"},
+        "fields": page_fields,
+        "footer": {"text": footer_text},
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    return embed, total
 
 
 # ----- reconstruction from alerts_state for live-update edits -----
@@ -901,13 +1015,19 @@ def _collapse_top_scope(alerts: list[dict]) -> list[dict]:
 
 # ----- public entry -----
 
-def render_current(conn, today_date) -> dict | None:
-    """Return the snapshot embed for every entity that fired today. Used
-    by the Refresh button to rebuild without rerunning detection."""
+def render_current(conn, today_date, channel_id: str | None = None
+                   ) -> tuple[dict, int, bool, list[dict]] | None:
+    """Return (embed, total_pages, has_filter, snaps) for the channel's
+    current view; or None if nothing fired today."""
     snaps = _build_snapshots(conn, today_date)
     if not snaps:
         return None
-    return _render_snapshots(snaps, today_date)
+    if channel_id is None:
+        # No channel context — use defaults.
+        embed, total = _render_snapshots(snaps, today_date)
+        return embed, total, False, snaps
+    embed, total, has_filter = _render_for_channel(conn, channel_id, snaps, today_date)
+    return embed, total, has_filter, snaps
 
 
 def check_and_alert(conn: sqlite3.Connection, today_date: date,
@@ -943,6 +1063,7 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
         return fired_keys
     snaps = _build_snapshots(conn, today_date)
     if snaps:
-        embed = _render_snapshots(snaps, today_date)
-        broadcast_live(conn, channels, bot_token, embed, today_date.isoformat())
+        broadcast_live(conn, channels, bot_token, None,
+                       today_date.isoformat(),
+                       snaps=snaps, today_date=today_date)
     return fired_keys

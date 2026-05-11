@@ -41,6 +41,7 @@ log = logging.getLogger("interactions")
 PING = 1
 APPLICATION_COMMAND = 2
 MESSAGE_COMPONENT = 3
+MODAL_SUBMIT = 5
 
 # Response types
 PONG = 1
@@ -48,6 +49,7 @@ CHANNEL_MESSAGE_WITH_SOURCE = 4
 DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE = 5
 DEFERRED_UPDATE_MESSAGE = 6
 UPDATE_MESSAGE = 7
+MODAL = 9
 
 # Component types
 ACTION_ROW = 1
@@ -279,38 +281,95 @@ def _handle_component(payload: dict) -> dict:
     if custom_id.startswith("digest_noop:"):
         return {"type": DEFERRED_UPDATE_MESSAGE}
 
-    if custom_id.startswith("alerts_refresh:"):
-        # Re-run the full alert pipeline so any new highs/lows since the
-        # last tick are detected, then re-render the message with the
-        # current alerts_state. Updates the message Discord sends back.
+    channel_id = payload.get("channel_id") or ""
+
+    def _alerts_response(today, run_detection: bool = False) -> dict:
         conn = snapshot_store.connect(snapshot_store.default_db_path())
-        today = date.today()
-        snap = snapshot_store.load_today_snapshot(conn, today)
-        rates = (snap or {}).get("rates") or {}
-        wise = (snap or {}).get("wise") or {}
-        bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-        channels = discord_helpers.resolve_channels_from_env(conn)
-        try:
-            alerts.check_and_alert(
-                conn, today,
-                rates.get("HKD/CAD"),
-                wise.get("effective_rate"),
-                bot_token, channels,
-            )
-        except Exception as exc:
-            log.exception("refresh detection failed")
-            return {"type": UPDATE_MESSAGE,
-                    "data": {"content": f"⚠️ refresh failed: {exc}",
-                             "components": []}}
-        embed = alerts.render_current(conn, today)
-        components = alerts.build_alert_components(today.isoformat())
-        if embed is None:
+        if run_detection:
+            snap = snapshot_store.load_today_snapshot(conn, today)
+            rates = (snap or {}).get("rates") or {}
+            wise = (snap or {}).get("wise") or {}
+            bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+            channels = discord_helpers.resolve_channels_from_env(conn)
+            try:
+                alerts.check_and_alert(
+                    conn, today,
+                    rates.get("HKD/CAD"),
+                    wise.get("effective_rate"),
+                    bot_token, channels,
+                )
+            except Exception as exc:
+                log.exception("refresh detection failed")
+        result = alerts.render_current(conn, today, channel_id)
+        if result is None:
             return {"type": UPDATE_MESSAGE,
                     "data": {"content": "_No alerts fired today yet._",
-                             "embeds": [], "components": components}}
+                             "embeds": [],
+                             "components": alerts.build_alert_components(
+                                 today.isoformat())}}
+        embed, total, has_filter, _snaps = result
+        try:
+            page = int(snapshot_store.get_setting(
+                conn, alerts._page_key(channel_id, today.isoformat())) or "0")
+        except ValueError:
+            page = 0
+        components = alerts.build_alert_components(
+            today.isoformat(), page=page, total_pages=total,
+            has_filter=has_filter)
         return {"type": UPDATE_MESSAGE,
                 "data": {"content": "", "embeds": [embed],
                          "components": components}}
+
+    if custom_id.startswith("alerts_refresh:"):
+        return _alerts_response(date.today(), run_detection=True)
+
+    if custom_id.startswith("alerts_page:"):
+        _, ymd, idx_str = custom_id.split(":", 2)
+        try:
+            idx = int(idx_str)
+        except ValueError:
+            idx = 0
+        conn = snapshot_store.connect(snapshot_store.default_db_path())
+        with conn:
+            snapshot_store.set_setting(conn, alerts._page_key(channel_id, ymd), str(idx))
+        return _alerts_response(date.today())
+
+    if custom_id.startswith("alerts_clear_filter:"):
+        _, ymd = custom_id.split(":", 1)
+        conn = snapshot_store.connect(snapshot_store.default_db_path())
+        with conn:
+            conn.execute("DELETE FROM settings WHERE key=?",
+                         (alerts._filter_key(channel_id, ymd),))
+            conn.execute("DELETE FROM settings WHERE key=?",
+                         (alerts._page_key(channel_id, ymd),))
+        return _alerts_response(date.today())
+
+    if custom_id.startswith("alerts_filter:"):
+        _, ymd = custom_id.split(":", 1)
+        # Return a MODAL (interaction response type 9) — handled in do_POST
+        # via the upper layer, since modal responses use a different shape.
+        return {
+            "_modal": True,
+            "data": {
+                "custom_id": f"alerts_filter_submit:{ymd}",
+                "title": "Filter Live Alerts",
+                "components": [{
+                    "type": 1,
+                    "components": [{
+                        "type": 4,  # TEXT_INPUT
+                        "custom_id": "query",
+                        "style": 1,  # SHORT
+                        "label": "Name or category contains",
+                        "placeholder": "e.g. bitcoin · hkd · stocks",
+                        "required": False,
+                        "max_length": 64,
+                    }],
+                }],
+            },
+        }
+
+    if custom_id.startswith("alerts_page_noop:"):
+        return {"type": DEFERRED_UPDATE_MESSAGE}
 
     if custom_id.startswith("track_pick:"):
         token = custom_id.split(":", 1)[1]
@@ -436,6 +495,53 @@ def _handle_digest(opts: dict, user_id: str) -> dict:
     return {"content": (f"✅ Digest posted ({len(embeds)} page{'s' if len(embeds) > 1 else ''})."
                         if ok else "⚠️ posting failed; check logs."),
             "flags": EPHEMERAL}
+
+
+def _handle_modal_submit(payload: dict) -> dict:
+    data = payload.get("data") or {}
+    custom_id = data.get("custom_id") or ""
+    channel_id = payload.get("channel_id") or ""
+    today = date.today()
+
+    # Pull the text input value out of nested components.
+    value = ""
+    for row in data.get("components") or []:
+        for comp in row.get("components") or []:
+            if comp.get("custom_id") == "query":
+                value = (comp.get("value") or "").strip()
+
+    if custom_id.startswith("alerts_filter_submit:"):
+        _, ymd = custom_id.split(":", 1)
+        conn = snapshot_store.connect(snapshot_store.default_db_path())
+        with conn:
+            if value:
+                snapshot_store.set_setting(
+                    conn, alerts._filter_key(channel_id, ymd), value)
+            else:
+                conn.execute("DELETE FROM settings WHERE key=?",
+                             (alerts._filter_key(channel_id, ymd),))
+            # Reset page when filter changes.
+            conn.execute("DELETE FROM settings WHERE key=?",
+                         (alerts._page_key(channel_id, ymd),))
+
+        result = alerts.render_current(conn, today, channel_id)
+        if result is None:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "_No alerts fired today yet._",
+                             "embeds": [],
+                             "components": alerts.build_alert_components(
+                                 today.isoformat(),
+                                 has_filter=bool(value))}}
+        embed, total, has_filter, _snaps = result
+        return {"type": UPDATE_MESSAGE,
+                "data": {"content": "", "embeds": [embed],
+                         "components": alerts.build_alert_components(
+                             today.isoformat(), page=0,
+                             total_pages=total, has_filter=has_filter)}}
+
+    return {"type": UPDATE_MESSAGE,
+            "data": {"content": f"⚠️ Unknown modal: {custom_id}",
+                     "components": []}}
 
 
 def _handle_command(payload: dict) -> dict:
@@ -567,6 +673,20 @@ class Handler(BaseHTTPRequestHandler):
                 response = {"type": UPDATE_MESSAGE,
                             "data": {"content": f"⚠️ internal error: {exc}",
                                      "components": []}}
+            # _handle_component may return a modal sentinel — translate it
+            # to a proper MODAL response.
+            if isinstance(response, dict) and response.get("_modal"):
+                self._json({"type": MODAL, "data": response["data"]})
+                return
+            self._json(response)
+            return
+        if itype == MODAL_SUBMIT:
+            try:
+                response = _handle_modal_submit(payload)
+            except Exception as exc:
+                log.exception("modal_submit failed")
+                response = {"type": UPDATE_MESSAGE,
+                            "data": {"content": f"⚠️ {exc}", "components": []}}
             self._json(response)
             return
         self._json({"type": CHANNEL_MESSAGE_WITH_SOURCE,

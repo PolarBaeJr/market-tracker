@@ -344,6 +344,25 @@ def _handle_component(payload: dict) -> dict:
                          (alerts._page_key(channel_id, ymd),))
         return _alerts_response(date.today())
 
+    if custom_id.startswith("alerts_track:"):
+        _, ymd = custom_id.split(":", 1)
+        return {
+            "_modal": True,
+            "data": {
+                "custom_id": f"alerts_track_submit:{ymd}",
+                "title": "Track New Instrument",
+                "components": [{
+                    "type": 1,
+                    "components": [{
+                        "type": 4, "custom_id": "symbol", "style": 1,
+                        "label": "Symbol or name",
+                        "placeholder": "e.g. AAPL · bitcoin · 0700.HK · CATL",
+                        "required": True, "max_length": 64,
+                    }],
+                }],
+            },
+        }
+
     if custom_id.startswith("alerts_filter:"):
         _, ymd = custom_id.split(":", 1)
         # Return a MODAL (interaction response type 9) — handled in do_POST
@@ -501,14 +520,25 @@ def _handle_modal_submit(payload: dict) -> dict:
     data = payload.get("data") or {}
     custom_id = data.get("custom_id") or ""
     channel_id = payload.get("channel_id") or ""
+    user = (payload.get("member") or {}).get("user") or payload.get("user") or {}
+    user_id = user.get("id") or ""
     today = date.today()
 
-    # Pull the text input value out of nested components.
-    value = ""
+    # Pull text input values out of nested components.
+    inputs: dict[str, str] = {}
     for row in data.get("components") or []:
         for comp in row.get("components") or []:
-            if comp.get("custom_id") == "query":
-                value = (comp.get("value") or "").strip()
+            cid = comp.get("custom_id")
+            if cid:
+                inputs[cid] = (comp.get("value") or "").strip()
+    value = inputs.get("query", "")
+
+    if custom_id.startswith("alerts_track_submit:"):
+        symbol = inputs.get("symbol", "")
+        track_data = _handle_track({"symbol": symbol}, user_id)
+        # Always reply ephemerally so the alerts message stays untouched.
+        track_data["flags"] = (track_data.get("flags") or 0) | EPHEMERAL
+        return {"type": CHANNEL_MESSAGE_WITH_SOURCE, "data": track_data}
 
     if custom_id.startswith("alerts_filter_submit:"):
         _, ymd = custom_id.split(":", 1)

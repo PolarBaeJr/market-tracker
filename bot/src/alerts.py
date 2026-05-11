@@ -873,10 +873,16 @@ def _format_snapshot_block(s: dict) -> str:
         lines.append(row("Today's peak", _short_val(peak, None), peak_pct))
     if vs_prev is not None:
         lines.append(row("vs Yesterday", "", vs_prev))
-    if s.get("markers"):
-        markers_str = ", ".join(s["markers"][:3])
-        lines.append(f"    {'Triggered':<{_LABEL_W}}"
-                     f"{_ANSI['cyan']}{markers_str}{_ANSI['reset']}")
+    markers = s.get("markers") or []
+    if markers:
+        # First marker on the same row as the "Triggered" label, the rest
+        # indented under it. Avoids the comma-list wrap that Discord
+        # breaks awkwardly in narrow embed fields.
+        cyan, reset = _ANSI["cyan"], _ANSI["reset"]
+        lines.append(f"    {'Triggered':<{_LABEL_W}}{cyan}{markers[0]}{reset}")
+        cont_indent = " " * (4 + _LABEL_W)
+        for m in markers[1:]:
+            lines.append(f"{cont_indent}{cyan}{m}{reset}")
     return "\n".join(lines)
 
 

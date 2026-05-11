@@ -110,16 +110,40 @@ def post_bot_message(channel_id: str, bot_token: str, content: str) -> bool:
                 bot_token, {"content": content}) is not None
 
 
-def post_and_get_id(channel_id: str, bot_token: str, content: str) -> str | None:
+def _msg_body(content: str, components: list[dict] | None) -> dict:
+    body = {"content": content}
+    if components is not None:
+        body["components"] = components
+    return body
+
+
+def post_and_get_id(channel_id: str, bot_token: str, content: str,
+                    components: list[dict] | None = None) -> str | None:
     res = _api("POST", f"/channels/{channel_id}/messages",
-               bot_token, {"content": content})
+               bot_token, _msg_body(content, components))
     return res.get("id") if isinstance(res, dict) else None
 
 
-def patch_message(channel_id: str, message_id: str,
-                  bot_token: str, content: str) -> bool:
+def patch_message(channel_id: str, message_id: str, bot_token: str,
+                  content: str, components: list[dict] | None = None) -> bool:
     return _api("PATCH", f"/channels/{channel_id}/messages/{message_id}",
-                bot_token, {"content": content}) is not None
+                bot_token, _msg_body(content, components)) is not None
+
+
+def build_alert_components(ymd: str) -> list[dict]:
+    """Action row shown under every live alerts message."""
+    return [{
+        "type": 1,  # ACTION_ROW
+        "components": [
+            {
+                "type": 2,  # BUTTON
+                "style": 2,  # secondary
+                "label": "Refresh",
+                "custom_id": f"alerts_refresh:{ymd}",
+                "emoji": {"name": "🔄"},
+            },
+        ],
+    }]
 
 
 def broadcast(channels, bot_token: str, content: str) -> bool:
@@ -135,16 +159,18 @@ def broadcast(channels, bot_token: str, content: str) -> bool:
 def broadcast_live(conn, channels, bot_token: str, content: str,
                    ymd: str) -> bool:
     """Edit today's alerts message in place per channel; create on first call.
-    The message_id is remembered in `settings` keyed by channel+ymd."""
+    The message_id is remembered in `settings` keyed by channel+ymd. Every
+    message gets the same component row so the user can force a refresh
+    from any guild."""
+    components = build_alert_components(ymd)
     any_ok = False
     for ch in channels:
         key = f"alert_msg:{ch}:{ymd}"
         msg_id = snapshot_store.get_setting(conn, key)
-        if msg_id and patch_message(ch, msg_id, bot_token, content):
+        if msg_id and patch_message(ch, msg_id, bot_token, content, components):
             any_ok = True
             continue
-        # PATCH failed (or no record yet) — fall back to a fresh post.
-        new_id = post_and_get_id(ch, bot_token, content)
+        new_id = post_and_get_id(ch, bot_token, content, components)
         if new_id:
             with conn:
                 snapshot_store.set_setting(conn, key, new_id)
@@ -424,26 +450,46 @@ def _fmt_prior(alert: dict) -> str:
     return f"{p:,.2f} {cur}".rstrip()
 
 
-def _format_line(a: dict) -> str:
+_NAME_W = 20
+_KIND_W = 14  # fits "all-time high"
+
+# ANSI styles (rendered inside ```ansi fenced blocks). 1; prefix = bold.
+_ANSI_RESET = "\x1b[0m"
+_KIND_COLOR = {
+    "new_high":        "\x1b[1;32m",  # bold green
+    "new_low":         "\x1b[1;31m",  # bold red
+    "retreat":         "\x1b[1;33m",  # bold yellow
+    "below_yesterday": "\x1b[0;33m",  # yellow
+}
+
+
+def _kind_text(a: dict) -> str:
     kind = a["kind"]
-    icon = KIND_EMOJI.get(kind, "•")
-    name = a["name"]
-    value = _fmt_value(a)
-    prior = a.get("prior")
     label = _scope_label(a.get("scope") or "")
     if kind == "new_high":
-        line = f"{icon} **{name}** · new {label} high → `{value}`"
-    elif kind == "new_low":
-        line = f"{icon} **{name}** · new {label} low → `{value}`"
-    elif kind == "retreat":
-        line = f"{icon} **{name}** · pulled back to `{value}`"
-    elif kind == "below_yesterday":
-        line = f"{icon} **{name}** · below yesterday's close → `{value}`"
-    else:
-        line = f"• **{name}** {kind}: `{value}`"
-    if prior is not None:
-        line += f"  ·  prior `{_fmt_prior(a)}`"
-    return line
+        return f"{label} high"
+    if kind == "new_low":
+        return f"{label} low"
+    if kind == "retreat":
+        return "retreat"
+    if kind == "below_yesterday":
+        return "below prev"
+    return kind
+
+
+def _format_line(a: dict) -> str:
+    icon = KIND_EMOJI.get(a["kind"], "•")
+    name = a["name"]
+    if len(name) > _NAME_W:
+        name = name[:_NAME_W - 1] + "…"
+    kind_txt = _kind_text(a)
+    if len(kind_txt) > _KIND_W:
+        kind_txt = kind_txt[:_KIND_W]
+    line = f"  {icon}  {name:<{_NAME_W}}  {kind_txt:<{_KIND_W}}  {_fmt_value(a)}"
+    if a.get("prior") is not None:
+        line += f"   (prior {_fmt_prior(a)})"
+    color = _KIND_COLOR.get(a["kind"], "")
+    return f"{color}{line}{_ANSI_RESET}" if color else line
 
 
 def _render(alerts: list[dict], today_date) -> str:
@@ -451,25 +497,29 @@ def _render(alerts: list[dict], today_date) -> str:
     for a in alerts:
         by_cat.setdefault(a["category"], []).append(a)
 
-    header = f"## 📊 Live Market Alerts — {today_date.strftime('%a %b %d, %Y')}"
-    sections = [header]
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    header = (f"### 📊 Live Market Alerts · "
+              f"{today_date.strftime('%a %b %d, %Y')}")
+    footer = f"_Updated <t:{now_ts}:T> · <t:{now_ts}:R>_"
+
+    parts: list[str] = [header]
     for cat in CATEGORY_ORDER:
         items = by_cat.get(cat) or []
         if not items:
             continue
-        # Within a category, surface highs first, then lows/retreats; within
-        # each kind keep the order they were detected (largest scope first).
+        # Highs first, then lows, then warnings.
         items.sort(key=lambda a: 0 if a["kind"] == "new_high"
-                   else 1 if a["kind"] == "new_low"
-                   else 2)
+                   else 1 if a["kind"] == "new_low" else 2)
         emoji = CATEGORY_EMOJI.get(cat, "")
-        sections.append(f"\n### {emoji} {cat}")
-        for a in items:
-            sections.append(_format_line(a))
+        block = "\n".join(_format_line(a) for a in items)
+        parts.append(f"\n**{emoji} {cat}**\n```ansi\n{block}\n```")
+    parts.append(f"\n{footer}")
 
-    sections.append("")
-    sections.append(f"_Updated {datetime.now(timezone.utc).strftime('%H:%M UTC')}_")
-    return "\n".join(sections)[:1990]  # Discord caps content at 2000.
+    msg = "".join(parts)
+    if len(msg) > 1990:
+        # Truncate from the bottom by dropping later categories.
+        msg = msg[:1980] + "\n```\n_truncated_"
+    return msg
 
 
 # ----- reconstruction from alerts_state for live-update edits -----
@@ -537,7 +587,42 @@ def _merge(stored: list[dict], fresh: list[dict]) -> list[dict]:
     return list(by_key.values())
 
 
+_SCOPE_PRIORITY = {"alltime": 0, "365d": 1, "90d": 2, "30d": 3, "7d": 4, "today": 5}
+
+
+def _collapse_top_scope(alerts: list[dict]) -> list[dict]:
+    """For each (category, name, kind), keep only the most significant scope.
+    Bitcoin firing both `7d high` and `all-time high` collapses to just the
+    all-time entry — the bigger event implies the smaller ones."""
+    by_key: dict[tuple[str, str, str], dict] = {}
+    for a in alerts:
+        key = (a["category"], a["name"], a["kind"])
+        cur = by_key.get(key)
+        if cur is None:
+            by_key[key] = a
+            continue
+        cur_p = _SCOPE_PRIORITY.get(cur["scope"], 99)
+        new_p = _SCOPE_PRIORITY.get(a["scope"], 99)
+        if new_p < cur_p:
+            by_key[key] = a
+        elif new_p == cur_p and a.get("prior") is not None and cur.get("prior") is None:
+            # Same scope; prefer the row that still has the prior value.
+            by_key[key] = a
+    return list(by_key.values())
+
+
 # ----- public entry -----
+
+def render_current(conn, today_date) -> str | None:
+    """Return the rendered live-alerts message body for whatever has fired
+    today. Used by the Refresh button to recompose without re-detecting
+    new highs/lows."""
+    stored = _load_today_fired(conn, today_date)
+    if not stored:
+        return None
+    merged = _collapse_top_scope(_merge(stored, []))
+    return _render(merged, today_date)
+
 
 def check_and_alert(conn: sqlite3.Connection, today_date: date,
                     today_hkd_cad: float | None,
@@ -556,8 +641,6 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
 
     fresh = [a for a in candidates
              if not _already_fired(conn, a["dedupe_ymd"], a["kind"], a["dedupe_scope"])]
-    if not fresh:
-        return []
 
     # Record fresh fires first so _load_today_fired sees them too.
     fired_keys: list[str] = []
@@ -565,10 +648,14 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
         _record(conn, a["dedupe_ymd"], a["kind"], a["dedupe_scope"], a["value"])
         fired_keys.append(f"{a['kind']}:{a['dedupe_scope']}")
 
-    # Compose the full picture (everything fired today, with prior values
-    # filled in where we still have them) and edit-in-place per channel.
+    # Refresh the live message on every tick that has something to show —
+    # both new fires and existing fires from earlier ticks. The "Updated"
+    # footer uses Discord's <t:…:T>/<t:…:R> so every viewer sees their own
+    # local time and a live relative timestamp.
     stored = _load_today_fired(conn, today_date)
-    merged = _merge(stored, fresh)
+    if not stored and not fresh:
+        return fired_keys
+    merged = _collapse_top_scope(_merge(stored, fresh))
     msg = _render(merged, today_date)
     broadcast_live(conn, channels, bot_token, msg, today_date.isoformat())
     return fired_keys

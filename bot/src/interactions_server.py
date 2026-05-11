@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from datetime import date
+
 import alerts
 import digest as digest_mod
 import discord_helpers
@@ -247,6 +249,40 @@ def _handle_component(payload: dict) -> dict:
     custom_id = data.get("custom_id") or ""
     user = (payload.get("member") or {}).get("user") or payload.get("user") or {}
     user_id = user.get("id") or ""
+
+    if custom_id.startswith("alerts_refresh:"):
+        # Re-run the full alert pipeline so any new highs/lows since the
+        # last tick are detected, then re-render the message with the
+        # current alerts_state. Updates the message Discord sends back.
+        conn = snapshot_store.connect(snapshot_store.default_db_path())
+        today = date.today()
+        snap = snapshot_store.load_today_snapshot(conn, today)
+        rates = (snap or {}).get("rates") or {}
+        wise = (snap or {}).get("wise") or {}
+        bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+        channels = discord_helpers.resolve_channels_from_env(conn)
+        try:
+            alerts.check_and_alert(
+                conn, today,
+                rates.get("HKD/CAD"),
+                wise.get("effective_rate"),
+                bot_token, channels,
+            )
+        except Exception as exc:
+            log.exception("refresh detection failed")
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": f"⚠️ refresh failed: {exc}",
+                             "components": []}}
+        body = alerts.render_current(conn, today)
+        if body is None:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "_No alerts fired today yet._",
+                             "components": alerts.build_alert_components(
+                                 today.isoformat())}}
+        return {"type": UPDATE_MESSAGE,
+                "data": {"content": body,
+                         "components": alerts.build_alert_components(
+                             today.isoformat())}}
 
     if custom_id.startswith("track_pick:"):
         token = custom_id.split(":", 1)[1]

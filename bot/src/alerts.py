@@ -806,33 +806,72 @@ def _pct(a, b) -> float | None:
     return (a - b) / b * 100
 
 
-def _format_snapshot_line(s: dict) -> str:
-    """A single markdown line per entity. Lets Discord wrap on word
-    boundaries instead of mid-cell, which is what broke the look in the
-    code-block format."""
-    name = s["name"]
-    cur = _short_val(s.get("current"), s.get("currency"))
-    cur_cell = f"`{cur}{(' ' + s.get('currency')) if s.get('currency') else ''}`"
+_ANSI = {
+    "reset": "\x1b[0m",
+    "bold":  "\x1b[1m",
+    "gray":  "\x1b[0;37m",
+    "green": "\x1b[1;32m",
+    "red":   "\x1b[1;31m",
+    "yellow": "\x1b[1;33m",
+    "cyan":  "\x1b[1;36m",
+    "white": "\x1b[1;37m",
+}
 
+
+def _delta_color(pct: float | None) -> str:
+    if pct is None:
+        return _ANSI["gray"]
+    if pct > 0.005:
+        return _ANSI["green"]
+    if pct < -0.005:
+        return _ANSI["red"]
+    return _ANSI["yellow"]
+
+
+def _format_snapshot_block(s: dict) -> str:
+    """Multi-line block for one entity, intended to live inside an ansi
+    code block. Layout: headline row (status · name · current price),
+    indented detail row (peak / vs yest deltas in color), optional
+    third row of marker badges."""
+    name = s["name"]
+    if len(name) > 22:
+        name = name[:21] + "…"
+    cur = s.get("current")
     peak = s.get("peak")
-    peak_pct = _pct(s.get("current"), peak)
-    vs_prev = _pct(s.get("current"), s.get("prev_close"))
+    prev = s.get("prev_close")
+    currency = s.get("currency")
+    peak_pct = _pct(cur, peak)
+    vs_prev = _pct(cur, prev)
 
     if peak_pct is None or abs(peak_pct) < 0.005:
-        icon = "🟢"
+        status = "🟢"
     elif peak_pct < -0.5:
-        icon = "🔴"
+        status = "🔴"
     else:
-        icon = "🟡"
+        status = "🟡"
 
-    parts = [f"{icon} **{name}** {cur_cell}"]
+    cur_str = _short_val(cur, currency)
+    cur_cell = f"{cur_str}{(' ' + currency) if currency else ''}"
+    head = f"{status} {_ANSI['white']}{name:<22}{_ANSI['reset']}  {cur_cell}"
+
+    detail_parts: list[str] = []
     if peak is not None and peak_pct is not None and abs(peak_pct) > 1e-6:
-        parts.append(f"peak `{_short_val(peak, None)}` ({peak_pct:+.2f}%)")
+        c = _delta_color(peak_pct)
+        detail_parts.append(
+            f"peak {_short_val(peak, None)}  {c}{peak_pct:+.2f}%{_ANSI['reset']}"
+        )
     if vs_prev is not None:
-        parts.append(f"vs yest {vs_prev:+.2f}%")
+        c = _delta_color(vs_prev)
+        detail_parts.append(
+            f"vs yest  {c}{vs_prev:+.2f}%{_ANSI['reset']}"
+        )
+
+    lines = [head]
+    if detail_parts:
+        lines.append("   " + "   ".join(detail_parts))
     if s.get("markers"):
-        parts.append(", ".join(s["markers"][:3]))
-    return " · ".join(parts)
+        lines.append(f"   {_ANSI['cyan']}{', '.join(s['markers'][:3])}{_ANSI['reset']}")
+    return "\n".join(lines)
 
 
 def _render_snapshots(snaps: list[dict], today_date,
@@ -860,12 +899,14 @@ def _render_snapshots(snaps: list[dict], today_date,
             continue
         items.sort(key=lambda s: s["name"])
         emoji = CATEGORY_EMOJI.get(cat, "")
-        # Wrap each line so the markdown bold + inline-code render in the
-        # field naturally and Discord can word-wrap on long lines.
-        body = "\n".join(_format_snapshot_line(s) for s in items)
-        if len(body) > 1024:
-            body = body[:1018] + "\n…"
-        fields.append({"name": f"{emoji} {cat}", "value": body, "inline": False})
+        # Each entity becomes a multi-line block; blank lines separate
+        # entities. Wrapped in an ansi code block so deltas can carry
+        # color while the monospace alignment stays consistent.
+        body = "\n\n".join(_format_snapshot_block(s) for s in items)
+        value = f"```ansi\n{body}\n```"
+        if len(value) > 1024:
+            value = value[:1015] + "\n…```"
+        fields.append({"name": f"{emoji} {cat}", "value": value, "inline": False})
 
     # Paginate fields if they don't fit in one embed's 25-field cap or
     # 6000-char total cap.

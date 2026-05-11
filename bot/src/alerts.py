@@ -830,14 +830,17 @@ def _delta_color(pct: float | None) -> str:
     return _ANSI["yellow"]
 
 
+_LABEL_W = 14
+_VAL_W = 12
+
+
 def _format_snapshot_block(s: dict) -> str:
-    """Multi-line block for one entity, intended to live inside an ansi
-    code block. Layout: headline row (status · name · current price),
-    indented detail row (peak / vs yest deltas in color), optional
-    third row of marker badges."""
+    """Multi-line block per entity inside an ansi code block. One row of
+    label-value-delta per fact so the values align across rows and the
+    eye can scan a column at a time."""
     name = s["name"]
-    if len(name) > 22:
-        name = name[:21] + "…"
+    if len(name) > 30:
+        name = name[:29] + "…"
     cur = s.get("current")
     peak = s.get("peak")
     prev = s.get("prev_close")
@@ -854,26 +857,26 @@ def _format_snapshot_block(s: dict) -> str:
 
     cur_str = _short_val(cur, currency)
     cur_cell = f"{cur_str}{(' ' + currency) if currency else ''}"
-    head = f"{status} {_ANSI['white']}{name:<22}{_ANSI['reset']}  {cur_cell}"
 
-    detail_parts: list[str] = []
+    lines: list[str] = []
+    lines.append(f"{status}  {_ANSI['white']}{name}{_ANSI['reset']}")
+
+    def row(label: str, value: str = "", delta_pct: float | None = None) -> str:
+        delta_part = ""
+        if delta_pct is not None:
+            c = _delta_color(delta_pct)
+            delta_part = f"   {c}{delta_pct:+.2f}%{_ANSI['reset']}"
+        return f"    {label:<{_LABEL_W}}{value:>{_VAL_W}}{delta_part}"
+
+    lines.append(row("Current", cur_cell))
     if peak is not None and peak_pct is not None and abs(peak_pct) > 1e-6:
-        c = _delta_color(peak_pct)
-        detail_parts.append(
-            f"today's peak {_short_val(peak, None)}  "
-            f"{c}{peak_pct:+.2f}%{_ANSI['reset']}"
-        )
+        lines.append(row("Today's peak", _short_val(peak, None), peak_pct))
     if vs_prev is not None:
-        c = _delta_color(vs_prev)
-        detail_parts.append(
-            f"vs yesterday  {c}{vs_prev:+.2f}%{_ANSI['reset']}"
-        )
-
-    lines = [head]
-    if detail_parts:
-        lines.append("   " + "   ".join(detail_parts))
+        lines.append(row("vs Yesterday", "", vs_prev))
     if s.get("markers"):
-        lines.append(f"   {_ANSI['cyan']}{', '.join(s['markers'][:3])}{_ANSI['reset']}")
+        markers_str = ", ".join(s["markers"][:3])
+        lines.append(f"    {'Triggered':<{_LABEL_W}}"
+                     f"{_ANSI['cyan']}{markers_str}{_ANSI['reset']}")
     return "\n".join(lines)
 
 

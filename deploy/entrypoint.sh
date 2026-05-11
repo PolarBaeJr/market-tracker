@@ -8,6 +8,9 @@ set -euo pipefail
   echo "export TZ=${TZ:-UTC}"
   echo "export DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}"
   echo "export DISCORD_CHANNEL_ID=${DISCORD_CHANNEL_ID:-}"
+  echo "export DISCORD_PUBLIC_KEY=${DISCORD_PUBLIC_KEY:-}"
+  echo "export DISCORD_APPLICATION_ID=${DISCORD_APPLICATION_ID:-}"
+  echo "export DISCORD_GUILD_ID=${DISCORD_GUILD_ID:-}"
 } > /app/env
 chmod 0644 /app/env
 

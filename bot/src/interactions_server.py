@@ -1,0 +1,228 @@
+"""HTTP server for Discord slash-command interactions.
+
+Discord posts every slash-command invocation to /interactions with a
+detached ed25519 signature header. We verify, parse, dispatch to
+manage.run(), and reply.
+
+Listens on 127.0.0.1:5000; the container's nginx proxies /interactions
+into it.
+
+Required env:
+  DISCORD_PUBLIC_KEY      hex public key from the bot's Dev Portal page
+  DISCORD_BOT_TOKEN       only needed if we want to make follow-ups
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import manage
+import snapshot_store
+
+
+log = logging.getLogger("interactions")
+
+
+# Interaction types (https://discord.com/developers/docs/interactions/receiving-and-responding)
+PING = 1
+APPLICATION_COMMAND = 2
+
+# Response types
+PONG = 1
+CHANNEL_MESSAGE_WITH_SOURCE = 4
+
+# Option types
+SUB_COMMAND = 1
+STRING = 3
+INTEGER = 4
+BOOLEAN = 5
+NUMBER = 10
+
+
+PUBLIC_KEY_HEX = os.environ.get("DISCORD_PUBLIC_KEY", "").strip()
+
+
+# nacl is the only non-stdlib dep; without it we cannot verify signatures
+# and Discord requires verification on every request.
+try:
+    from nacl.signing import VerifyKey  # type: ignore
+    from nacl.exceptions import BadSignatureError  # type: ignore
+    _verify_key = VerifyKey(bytes.fromhex(PUBLIC_KEY_HEX)) if PUBLIC_KEY_HEX else None
+except Exception as exc:
+    log.error("nacl/public key unavailable: %s", exc)
+    _verify_key = None
+    BadSignatureError = Exception  # type: ignore
+
+
+def _verify(signature_hex: str, timestamp: str, body: bytes) -> bool:
+    if _verify_key is None:
+        return False
+    try:
+        _verify_key.verify(timestamp.encode() + body, bytes.fromhex(signature_hex))
+        return True
+    except BadSignatureError:
+        return False
+    except Exception:
+        return False
+
+
+def _flatten_options(options: list[dict]) -> tuple[str | None, dict]:
+    """Return (subcommand_name, {option_name: value}). Discord nests options
+    under a subcommand entry, so flatten that one level."""
+    sub = None
+    flat: dict = {}
+    for opt in options or []:
+        if opt.get("type") == SUB_COMMAND:
+            sub = opt["name"]
+            for child in opt.get("options") or []:
+                flat[child["name"]] = child.get("value")
+        else:
+            flat[opt["name"]] = opt.get("value")
+    return sub, flat
+
+
+def _argv_for(command: str, sub: str | None, opts: dict) -> list[str] | None:
+    """Translate a slash command + options into manage.run() argv."""
+    if command == "holding":
+        if sub == "set":
+            inst = opts.get("instrument")
+            if not inst:
+                return None
+            argv = ["holding", "set", inst,
+                    "--shares", str(opts.get("shares")),
+                    "--cost", str(opts.get("cost"))]
+            if opts.get("notes"):
+                argv += ["--notes", str(opts["notes"])]
+            return argv
+        if sub == "remove":
+            return ["holding", "remove", opts.get("instrument") or ""]
+        if sub == "list":
+            return ["holding", "list"]
+    if command == "instrument":
+        if sub == "add":
+            argv = ["instrument", "add",
+                    opts.get("id") or "",
+                    opts.get("kind") or "",
+                    opts.get("source") or "",
+                    opts.get("symbol") or "",
+                    opts.get("name") or ""]
+            if opts.get("currency"):
+                argv += ["--currency", str(opts["currency"])]
+            if opts.get("digest") is False:
+                argv.append("--no-digest")
+            return argv
+        if sub in ("remove", "disable", "enable"):
+            return ["instrument", sub, opts.get("id") or ""]
+        if sub == "list":
+            return ["instrument", "list"]
+    return None
+
+
+def _handle_command(payload: dict) -> dict:
+    data = payload.get("data") or {}
+    name = data.get("name")
+    sub, opts = _flatten_options(data.get("options") or [])
+    if name == "ping":
+        return {"content": "pong 🟢"}
+    if name == "help":
+        return {"content": HELP_TEXT, "flags": 64}  # ephemeral
+    argv = _argv_for(name, sub, opts)
+    if not argv:
+        return {"content": f"⚠️ couldn't parse `/{name} {sub or ''}`."}
+    code, msg = manage.run(argv)
+    prefix = "✅" if code == 0 else "⚠️"
+    return {"content": f"{prefix} ```\n{msg}\n```"}
+
+
+HELP_TEXT = (
+    "**Slash commands**\n"
+    "`/holding set instrument:<id> shares:<n> cost:<n>` — add or update a position\n"
+    "`/holding remove instrument:<id>` — drop a position\n"
+    "`/holding list` — show every position\n"
+    "`/instrument add id:<id> kind:<…> source:<…> symbol:<…> name:<…> [currency:<…>]`\n"
+    "`/instrument remove id:<id>` — remove and wipe history\n"
+    "`/instrument disable id:<id>` — pause without deleting\n"
+    "`/instrument enable id:<id>` — resume a paused instrument\n"
+    "`/instrument list` — show every instrument\n"
+    "`/ping` · `/help`"
+)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802
+        if self.path != "/interactions":
+            self.send_response(404)
+            self.end_headers()
+            return
+        sig = self.headers.get("X-Signature-Ed25519") or ""
+        ts = self.headers.get("X-Signature-Timestamp") or ""
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+
+        if not _verify(sig, ts, body):
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b"invalid signature")
+            return
+
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except Exception:
+            self.send_response(400)
+            self.end_headers()
+            return
+
+        itype = payload.get("type")
+        if itype == PING:
+            self._json({"type": PONG})
+            return
+        if itype == APPLICATION_COMMAND:
+            try:
+                msg = _handle_command(payload)
+            except Exception as exc:
+                log.exception("command failed")
+                msg = {"content": f"⚠️ internal error: {exc}", "flags": 64}
+            self._json({"type": CHANNEL_MESSAGE_WITH_SOURCE, "data": msg})
+            return
+        self._json({"type": CHANNEL_MESSAGE_WITH_SOURCE,
+                    "data": {"content": f"unsupported interaction type {itype}"}})
+
+    def _json(self, obj: dict) -> None:
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        log.info("%s - %s", self.address_string(), fmt % args)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
+    if not PUBLIC_KEY_HEX or _verify_key is None:
+        # Idle quietly rather than crash-looping under supervisord. Slash
+        # commands are off until DISCORD_PUBLIC_KEY is configured.
+        log.warning("DISCORD_PUBLIC_KEY not set; interactions server idle.")
+        import time
+        while True:
+            time.sleep(3600)
+
+    # Touch the DB once so manage.run() doesn't race to create the schema.
+    snapshot_store.connect(snapshot_store.default_db_path())
+
+    addr = ("127.0.0.1", 5000)
+    server = ThreadingHTTPServer(addr, Handler)
+    log.info("interactions server listening on %s:%s", *addr)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

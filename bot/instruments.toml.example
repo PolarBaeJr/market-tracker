@@ -100,16 +100,16 @@ currency = "USD"
 include_in_digest = true
 
 # ===== HOLDINGS =====
-# No demo holdings shipped. Add positions via the management commands:
+# No demo holdings shipped. Add positions via slash commands in Discord:
 #
-#   # From the Pi (SSH):
+#   /holding set instrument:stooq:aapl.us shares:10 cost:175.50
+#   /holding remove instrument:stooq:aapl.us
+#   /holding list
+#
+# Or from the Pi over SSH:
+#
 #   ssh pi-remote 'docker exec market-tracker python3 /app/bot/src/manage.py \
 #     holding set stooq:aapl.us --shares 10 --cost 175.50'
-#
-#   # From Discord (after enabling MESSAGE_CONTENT intent in the Dev Portal):
-#   !holding set stooq:aapl.us shares=10 cost=175.50
-#   !holding remove stooq:aapl.us
-#   !holding list
 #
 # This TOML is only used for the *first* boot of the container. After the
 # DB has instruments, edits to this file are ignored — manage via commands.

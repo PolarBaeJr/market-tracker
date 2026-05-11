@@ -446,8 +446,8 @@ def _instrument_alerts(conn, today_date):
 
 def _scope_label(scope: str) -> str:
     return {
-        "7d": "7-day", "30d": "30-day", "90d": "90-day",
-        "365d": "365-day", "alltime": "all-time", "today": "today's",
+        "7d": "7d", "30d": "30d", "90d": "90d",
+        "365d": "365d", "alltime": "ATH", "today": "today",
     }.get(scope, scope)
 
 
@@ -475,8 +475,7 @@ def _fmt_prior(alert: dict) -> str:
     return f"{p:,.2f} {cur}".rstrip()
 
 
-_NAME_W = 20
-_KIND_W = 14  # fits "all-time high"
+_NAME_W = 18
 
 # ANSI styles (rendered inside ```ansi fenced blocks). 1; prefix = bold.
 _ANSI_RESET = "\x1b[0m"
@@ -498,7 +497,7 @@ def _kind_text(a: dict) -> str:
     if kind == "retreat":
         return "retreat"
     if kind == "below_yesterday":
-        return "below prev"
+        return "vs prev"
     return kind
 
 
@@ -557,6 +556,242 @@ def _render(alerts: list[dict], today_date) -> dict:
         "color": _embed_color(alerts),
         "fields": fields,
         "footer": {"text": "Market Tracker · auto-updates each tick"},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+# ----- snapshot-based rendering (current state instead of event log) -----
+
+# Display order of markers; higher priority shows first.
+_MARKER_ORDER = [
+    "ATH high", "365d high", "90d high", "30d high", "7d high",
+    "ATH low",  "365d low",  "90d low",  "30d low",  "7d low",
+    "retreat", "vs prev",
+]
+
+
+def _scope_to_marker(scope: str, kind: str) -> str | None:
+    """Translate an alerts_state scope into a short marker badge for the
+    snapshot line."""
+    if scope.startswith("hkd_cad_"):
+        window = scope[len("hkd_cad_"):]
+        win_lbl = "ATH" if window == "alltime" else window
+        return f"{win_lbl} {'high' if kind == 'new_high' else 'low'}"
+    if scope == "wise_effective_alltime":
+        return f"ATH {'high' if kind == 'new_high' else 'low'}"
+    if scope == "wise_effective_retreat":
+        return "retreat"
+    if scope == "wise_effective_below_yesterday":
+        return "vs prev"
+    if scope.startswith("inst:"):
+        window = scope.split(":")[-1]
+        win_lbl = "ATH" if window == "alltime" else window
+        return f"{win_lbl} {'high' if kind == 'new_high' else 'low'}"
+    return None
+
+
+def _markers_for_entity(conn, today_date, scope_prefix: str | None,
+                        scope_match: str | None = None) -> list[str]:
+    """Return marker strings for everything in alerts_state today that
+    matches the entity's scope pattern."""
+    if scope_prefix:
+        rows = conn.execute(
+            "SELECT kind, scope FROM alerts_state WHERE ymd LIKE ? AND scope LIKE ?",
+            (today_date.isoformat() + "%", scope_prefix + "%"),
+        ).fetchall()
+    elif scope_match:
+        rows = conn.execute(
+            "SELECT kind, scope FROM alerts_state WHERE ymd LIKE ? AND scope IN ("
+            + ",".join("?" * len(scope_match.split(","))) + ")",
+            tuple([today_date.isoformat() + "%"] + scope_match.split(",")),
+        ).fetchall()
+    else:
+        return []
+    seen = set()
+    out = []
+    for r in rows:
+        m = _scope_to_marker(r["scope"], r["kind"])
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    out.sort(key=lambda m: _MARKER_ORDER.index(m) if m in _MARKER_ORDER else 99)
+    return out
+
+
+def _build_snapshots(conn, today_date) -> list[dict]:
+    """One snapshot per entity that fired any alert today. Each snapshot
+    captures the *current* state plus markers for what triggered, so the
+    rendered embed is actionable for real-time decisions."""
+    rows = conn.execute(
+        "SELECT DISTINCT scope FROM alerts_state WHERE ymd LIKE ?",
+        (today_date.isoformat() + "%",),
+    ).fetchall()
+
+    entities: set[tuple] = set()
+    for r in rows:
+        scope = r["scope"]
+        if scope.startswith("hkd_cad_"):
+            entities.add(("hkd_cad",))
+        elif scope.startswith("wise_effective"):
+            entities.add(("wise",))
+        elif scope.startswith("inst:"):
+            parts = scope.split(":")
+            iid = ":".join(parts[1:-1])
+            entities.add(("inst", iid))
+
+    snaps: list[dict] = []
+    for ent in entities:
+        snap = None
+        if ent[0] == "hkd_cad":
+            today_snap = snapshot_store.load_today_snapshot(conn, today_date)
+            if today_snap:
+                cur = (today_snap.get("rates") or {}).get("HKD/CAD")
+                prev = snapshot_store.previous_snapshot(conn, today_date)
+                prev_v = ((prev or {}).get("rates") or {}).get("HKD/CAD") if prev else None
+                snap = {
+                    "category": "HKD/CAD", "name": "HKD/CAD",
+                    "current": cur, "peak": cur, "trough": cur,
+                    "prev_close": prev_v, "currency": None,
+                    "markers": _markers_for_entity(conn, today_date, "hkd_cad_"),
+                }
+        elif ent[0] == "wise":
+            today_snap = snapshot_store.load_today_snapshot(conn, today_date)
+            if today_snap:
+                wise = today_snap.get("wise") or {}
+                cur = wise.get("effective_rate")
+                ticks = today_snap.get("wise_ticks") or []
+                rates = [t.get("effective_rate") for t in ticks
+                         if t.get("effective_rate") is not None]
+                if isinstance(cur, (int, float)):
+                    rates.append(cur)
+                peak = max(rates) if rates else cur
+                trough = min(rates) if rates else cur
+                yest = _last_prior_wise_effective(conn, today_date)
+                snap = {
+                    "category": "Wise", "name": "Wise effective",
+                    "current": cur, "peak": peak, "trough": trough,
+                    "prev_close": yest, "currency": None,
+                    "markers": _markers_for_entity(conn, today_date, "wise_effective"),
+                }
+        elif ent[0] == "inst":
+            inst = snapshot_store.get_instrument(conn, ent[1])
+            if not inst:
+                continue
+            latest = snapshot_store.latest_price(conn, ent[1])
+            if not latest:
+                continue
+            rng = snapshot_store.today_range(conn, ent[1], today_date)
+            prev = snapshot_store.previous_close(conn, ent[1], today_date)
+            peak = (rng or {}).get("high") or latest["price"]
+            trough = (rng or {}).get("low") or latest["price"]
+            snap = {
+                "category": _category_for_kind(inst.get("kind") or "stock"),
+                "name": inst.get("display_name") or ent[1],
+                "current": latest["price"],
+                "peak": peak, "trough": trough,
+                "prev_close": (prev or {}).get("close"),
+                "currency": inst.get("currency"),
+                "markers": _markers_for_entity(
+                    conn, today_date, f"inst:{ent[1]}:"),
+            }
+        if snap:
+            snaps.append(snap)
+    return snaps
+
+
+def _short_val(v, currency) -> str:
+    if v is None:
+        return "—"
+    if currency in (None, "") or currency in ("HKD", "USD", "EUR", "CAD", "HKDCAD"):
+        if abs(v) < 1:
+            return f"{v:.5f}"
+    return f"{v:,.2f}"
+
+
+def _pct(a, b) -> float | None:
+    if a is None or b is None or not b:
+        return None
+    return (a - b) / b * 100
+
+
+def _format_snapshot_line(s: dict) -> str:
+    name = s["name"]
+    if len(name) > _NAME_W:
+        name = name[:_NAME_W - 1] + "…"
+    cur = _short_val(s.get("current"), s.get("currency"))
+    cur_cell = f"{cur} {s.get('currency') or ''}".strip()
+
+    peak = s.get("peak")
+    peak_pct = _pct(s.get("current"), peak)
+    vs_prev = _pct(s.get("current"), s.get("prev_close"))
+
+    # Color: red below peak by > 0.05%, green at peak, yellow tiny pullback.
+    if peak_pct is None or abs(peak_pct) < 0.005:
+        color = "\x1b[1;32m"  # at the peak — green
+        arrow = "↑"
+    elif peak_pct < -0.5:
+        color = "\x1b[1;31m"  # well off the peak — red
+        arrow = "↓"
+    else:
+        color = "\x1b[1;33m"  # mild pullback — yellow
+        arrow = "→"
+
+    line1 = f"{color}{arrow} {name:<{_NAME_W}}{_ANSI_RESET}  {cur_cell}"
+
+    detail_parts = []
+    if peak is not None and peak != s.get("current"):
+        detail_parts.append(f"peak {_short_val(peak, None)} "
+                            f"({peak_pct:+.2f}%)" if peak_pct is not None
+                            else f"peak {_short_val(peak, None)}")
+    if vs_prev is not None:
+        detail_parts.append(f"vs yest {vs_prev:+.2f}%")
+    if s.get("markers"):
+        detail_parts.append("· " + ", ".join(s["markers"][:3]))
+    line2 = "    " + "   ".join(detail_parts) if detail_parts else ""
+
+    return line1 if not line2 else f"{line1}\n{line2}"
+
+
+def _render_snapshots(snaps: list[dict], today_date) -> dict:
+    by_cat: dict[str, list[dict]] = {}
+    for s in snaps:
+        by_cat.setdefault(s["category"], []).append(s)
+
+    fields: list[dict] = []
+    for cat in CATEGORY_ORDER:
+        items = by_cat.get(cat) or []
+        if not items:
+            continue
+        items.sort(key=lambda s: s["name"])
+        emoji = CATEGORY_EMOJI.get(cat, "")
+        body = "\n".join(_format_snapshot_line(s) for s in items)
+        value = f"```ansi\n{body}\n```"
+        if len(value) > 1024:
+            value = value[:1018] + "\n...```"
+        fields.append({"name": f"{emoji} {cat}", "value": value, "inline": False})
+
+    # Embed color: green if all snapshots are at peak, red if anything is
+    # below the previous close, yellow otherwise.
+    any_below_prev = any(
+        s.get("prev_close") and s.get("current") is not None
+        and s["current"] < s["prev_close"]
+        for s in snaps
+    )
+    all_at_peak = all(
+        s.get("peak") is None or s.get("current") is None
+        or s["current"] >= s["peak"] - 1e-9
+        for s in snaps
+    )
+    color = (0xED4245 if any_below_prev
+             else 0x57F287 if all_at_peak
+             else 0xFEE75C)
+
+    return {
+        "title": "📊 Live Market Snapshot",
+        "description": today_date.strftime("%A · %b %d, %Y"),
+        "color": color,
+        "fields": fields,
+        "footer": {"text": "Live state · auto-updates each tick"},
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -653,13 +888,12 @@ def _collapse_top_scope(alerts: list[dict]) -> list[dict]:
 # ----- public entry -----
 
 def render_current(conn, today_date) -> dict | None:
-    """Return the embed describing every alert that's fired today. Used by
-    the Refresh button to rebuild the embed without rerunning detection."""
-    stored = _load_today_fired(conn, today_date)
-    if not stored:
+    """Return the snapshot embed for every entity that fired today. Used
+    by the Refresh button to rebuild without rerunning detection."""
+    snaps = _build_snapshots(conn, today_date)
+    if not snaps:
         return None
-    merged = _collapse_top_scope(_merge(stored, []))
-    return _render(merged, today_date)
+    return _render_snapshots(snaps, today_date)
 
 
 def check_and_alert(conn: sqlite3.Connection, today_date: date,
@@ -693,7 +927,8 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
     stored = _load_today_fired(conn, today_date)
     if not stored and not fresh:
         return fired_keys
-    merged = _collapse_top_scope(_merge(stored, fresh))
-    embed = _render(merged, today_date)
-    broadcast_live(conn, channels, bot_token, embed, today_date.isoformat())
+    snaps = _build_snapshots(conn, today_date)
+    if snaps:
+        embed = _render_snapshots(snaps, today_date)
+        broadcast_live(conn, channels, bot_token, embed, today_date.isoformat())
     return fired_keys

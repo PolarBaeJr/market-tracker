@@ -86,35 +86,22 @@ def detect_candidates(query: str, max_results: int = 5) -> list[dict]:
         seen.add(cand["id"])
         results.append(cand)
 
-    # 1. ^index -> Stooq
+    # 1. ^index -> Stooq (yfinance support for ^-prefix is inconsistent;
+    #    Stooq returns clean intraday for the indices that matter).
     if qlower.startswith("^") and _try_stooq(qlower):
         add(_candidate("stooq", qlower, "index", "USD", q.upper(), "index"))
 
-    # 2. Explicit exchange suffix
-    for suf, ccy in _SUFFIX_TO_CURRENCY.items():
-        if qlower.endswith(suf) and _try_stooq(qlower):
-            add(_candidate("stooq", qlower, "stock", ccy, q.upper(),
-                           suf.lstrip(".").upper()))
-
-    # 3. Crypto strong match: bare query whose top CoinGecko hit's id/symbol/name
-    #    matches exactly. Cheap (only one API call) and avoids hijacking stock
-    #    tickers like AAPL.
+    # 2. Crypto strong match for bare queries — keeps BTC/ETH/SOL etc.
+    #    out of the stock-ticker fallback below.
     if "." not in qlower and not qlower.startswith("^"):
         hit = _coingecko_strong_match(q)
         if hit and hit.get("id"):
             add(_candidate("coingecko", hit["id"], "crypto", "USD",
                            hit.get("name") or q.title(), "crypto"))
 
-    # 4. Bare ticker -> Stooq .us
-    if qlower.replace("-", "").replace(".", "").isalnum() and len(qlower) <= 6:
-        candidate = qlower if "." in qlower else f"{qlower}.us"
-        if _try_stooq(candidate):
-            add(_candidate("stooq", candidate, "stock", "USD",
-                           q.upper(), "US"))
-
-    # 5. Yahoo search → route to yfinance, which handles every exchange
-    #    Yahoo covers (HK, Shenzhen, TSX, KRX, SGX, ASX, EU, etc.) at
-    #    15-min delay for free. Yahoo's symbol IS the yfinance symbol.
+    # 3. Yahoo search → yfinance is the primary stock source. Covers every
+    #    exchange Yahoo does (US/HK/Shenzhen/TSX/KRX/SGX/EU/...) at
+    #    15-min delay for free.
     yahoo_hits = yahoo_search.search(q, max_results=max_results)
     yf_ccy = {"HK": "HKD", "SZ": "CNY", "SS": "CNY", "T": "JPY",
               "KS": "KRW", "KQ": "KRW", "SI": "SGD", "TO": "CAD",
@@ -138,7 +125,24 @@ def detect_candidates(query: str, max_results: int = 5) -> list[dict]:
         if len(results) >= max_results:
             break
 
-    # 6. Twelve Data — kept as an opt-in alternative for users who set up
+    # 4. Stooq as a last-resort fallback — explicit suffix or US ticker
+    #    still gets routed here so we don't return zero candidates when
+    #    Yahoo search drops the ball.
+    if len(results) < max_results:
+        for suf, ccy in _SUFFIX_TO_CURRENCY.items():
+            if qlower.endswith(suf) and _try_stooq(qlower):
+                add(_candidate("stooq", qlower, "stock", ccy, q.upper(),
+                               suf.lstrip(".").upper()))
+                break
+    if (len(results) < max_results
+            and qlower.replace("-", "").replace(".", "").isalnum()
+            and len(qlower) <= 6):
+        candidate = qlower if "." in qlower else f"{qlower}.us"
+        if _try_stooq(candidate):
+            add(_candidate("stooq", candidate, "stock", "USD",
+                           q.upper(), "US"))
+
+    # 5. Twelve Data — kept as an opt-in alternative for users who set up
     #    a paid plan. Surfaces additional candidates beyond Yahoo's hits.
     if twelvedata.configured() and len(results) < max_results:
         td_hits = twelvedata.search(q, max_results=max_results)

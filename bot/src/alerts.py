@@ -871,8 +871,8 @@ def _format_snapshot_block(s: dict) -> str:
     lines.append(row("Current", cur_cell))
     if peak is not None and peak_pct is not None and abs(peak_pct) > 1e-6:
         lines.append(row("Today's peak", _short_val(peak, None), peak_pct))
-    if vs_prev is not None:
-        lines.append(row("vs Yesterday", "", vs_prev))
+    if vs_prev is not None and prev is not None:
+        lines.append(row("vs Yesterday", _short_val(prev, None), vs_prev))
     markers = s.get("markers") or []
     if markers:
         # First marker on the same row as the "Triggered" label, the rest

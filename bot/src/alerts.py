@@ -110,24 +110,34 @@ def post_bot_message(channel_id: str, bot_token: str, content: str) -> bool:
                 bot_token, {"content": content}) is not None
 
 
-def _msg_body(content: str, components: list[dict] | None) -> dict:
-    body = {"content": content}
+def _msg_body(content: str | None = None,
+              components: list[dict] | None = None,
+              embeds: list[dict] | None = None) -> dict:
+    body: dict = {}
+    if content is not None:
+        body["content"] = content
     if components is not None:
         body["components"] = components
+    if embeds is not None:
+        body["embeds"] = embeds
     return body
 
 
-def post_and_get_id(channel_id: str, bot_token: str, content: str,
-                    components: list[dict] | None = None) -> str | None:
+def post_and_get_id(channel_id: str, bot_token: str,
+                    content: str | None = None,
+                    components: list[dict] | None = None,
+                    embeds: list[dict] | None = None) -> str | None:
     res = _api("POST", f"/channels/{channel_id}/messages",
-               bot_token, _msg_body(content, components))
+               bot_token, _msg_body(content, components, embeds))
     return res.get("id") if isinstance(res, dict) else None
 
 
 def patch_message(channel_id: str, message_id: str, bot_token: str,
-                  content: str, components: list[dict] | None = None) -> bool:
+                  content: str | None = None,
+                  components: list[dict] | None = None,
+                  embeds: list[dict] | None = None) -> bool:
     return _api("PATCH", f"/channels/{channel_id}/messages/{message_id}",
-                bot_token, _msg_body(content, components)) is not None
+                bot_token, _msg_body(content, components, embeds)) is not None
 
 
 def build_alert_components(ymd: str) -> list[dict]:
@@ -169,21 +179,23 @@ def broadcast_embed(channels, bot_token: str, embed: dict) -> bool:
     return any_ok
 
 
-def broadcast_live(conn, channels, bot_token: str, content: str,
+def broadcast_live(conn, channels, bot_token: str, embed: dict,
                    ymd: str) -> bool:
-    """Edit today's alerts message in place per channel; create on first call.
-    The message_id is remembered in `settings` keyed by channel+ymd. Every
-    message gets the same component row so the user can force a refresh
-    from any guild."""
+    """Edit today's alerts embed in place per channel; create on first
+    call. Message ids cached in settings so subsequent ticks PATCH the
+    same message. Each message carries the refresh button."""
     components = build_alert_components(ymd)
+    embeds = [embed]
     any_ok = False
     for ch in channels:
         key = f"alert_msg:{ch}:{ymd}"
         msg_id = snapshot_store.get_setting(conn, key)
-        if msg_id and patch_message(ch, msg_id, bot_token, content, components):
+        if msg_id and patch_message(ch, msg_id, bot_token,
+                                    content="", components=components, embeds=embeds):
             any_ok = True
             continue
-        new_id = post_and_get_id(ch, bot_token, content, components)
+        new_id = post_and_get_id(ch, bot_token,
+                                 components=components, embeds=embeds)
         if new_id:
             with conn:
                 snapshot_store.set_setting(conn, key, new_id)
@@ -505,34 +517,48 @@ def _format_line(a: dict) -> str:
     return f"{color}{line}{_ANSI_RESET}" if color else line
 
 
-def _render(alerts: list[dict], today_date) -> str:
+def _embed_color(alerts: list[dict]) -> int:
+    """Pick a stripe color based on the most-significant alert kind."""
+    kinds = {a["kind"] for a in alerts}
+    if "new_low" in kinds or "below_yesterday" in kinds:
+        return 0xED4245  # red
+    if "retreat" in kinds:
+        return 0xFEE75C  # yellow
+    if "new_high" in kinds:
+        return 0x57F287  # green
+    return 0x5865F2      # blurple
+
+
+def _render(alerts: list[dict], today_date) -> dict:
+    """Return a Discord embed describing all alerts that have fired today.
+    Each category becomes its own field with an ansi code-block value so
+    Discord renders monospace + colored entries inside an embed."""
     by_cat: dict[str, list[dict]] = {}
     for a in alerts:
         by_cat.setdefault(a["category"], []).append(a)
 
-    now_ts = int(datetime.now(timezone.utc).timestamp())
-    header = (f"### 📊 Live Market Alerts · "
-              f"{today_date.strftime('%a %b %d, %Y')}")
-    footer = f"_Updated <t:{now_ts}:T> · <t:{now_ts}:R>_"
-
-    parts: list[str] = [header]
+    fields: list[dict] = []
     for cat in CATEGORY_ORDER:
         items = by_cat.get(cat) or []
         if not items:
             continue
-        # Highs first, then lows, then warnings.
         items.sort(key=lambda a: 0 if a["kind"] == "new_high"
                    else 1 if a["kind"] == "new_low" else 2)
         emoji = CATEGORY_EMOJI.get(cat, "")
-        block = "\n".join(_format_line(a) for a in items)
-        parts.append(f"\n**{emoji} {cat}**\n```ansi\n{block}\n```")
-    parts.append(f"\n{footer}")
+        body = "\n".join(_format_line(a) for a in items)
+        value = f"```ansi\n{body}\n```"
+        if len(value) > 1024:
+            value = value[:1018] + "\n...```"
+        fields.append({"name": f"{emoji} {cat}", "value": value, "inline": False})
 
-    msg = "".join(parts)
-    if len(msg) > 1990:
-        # Truncate from the bottom by dropping later categories.
-        msg = msg[:1980] + "\n```\n_truncated_"
-    return msg
+    return {
+        "title": "📊 Live Market Alerts",
+        "description": today_date.strftime("%A · %b %d, %Y"),
+        "color": _embed_color(alerts),
+        "fields": fields,
+        "footer": {"text": "Market Tracker · auto-updates each tick"},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 # ----- reconstruction from alerts_state for live-update edits -----
@@ -626,10 +652,9 @@ def _collapse_top_scope(alerts: list[dict]) -> list[dict]:
 
 # ----- public entry -----
 
-def render_current(conn, today_date) -> str | None:
-    """Return the rendered live-alerts message body for whatever has fired
-    today. Used by the Refresh button to recompose without re-detecting
-    new highs/lows."""
+def render_current(conn, today_date) -> dict | None:
+    """Return the embed describing every alert that's fired today. Used by
+    the Refresh button to rebuild the embed without rerunning detection."""
     stored = _load_today_fired(conn, today_date)
     if not stored:
         return None
@@ -669,6 +694,6 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
     if not stored and not fresh:
         return fired_keys
     merged = _collapse_top_scope(_merge(stored, fresh))
-    msg = _render(merged, today_date)
-    broadcast_live(conn, channels, bot_token, msg, today_date.isoformat())
+    embed = _render(merged, today_date)
+    broadcast_live(conn, channels, bot_token, embed, today_date.isoformat())
     return fired_keys

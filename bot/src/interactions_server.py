@@ -302,16 +302,15 @@ def _handle_component(payload: dict) -> dict:
             return {"type": UPDATE_MESSAGE,
                     "data": {"content": f"⚠️ refresh failed: {exc}",
                              "components": []}}
-        body = alerts.render_current(conn, today)
-        if body is None:
+        embed = alerts.render_current(conn, today)
+        components = alerts.build_alert_components(today.isoformat())
+        if embed is None:
             return {"type": UPDATE_MESSAGE,
                     "data": {"content": "_No alerts fired today yet._",
-                             "components": alerts.build_alert_components(
-                                 today.isoformat())}}
+                             "embeds": [], "components": components}}
         return {"type": UPDATE_MESSAGE,
-                "data": {"content": body,
-                         "components": alerts.build_alert_components(
-                             today.isoformat())}}
+                "data": {"content": "", "embeds": [embed],
+                         "components": components}}
 
     if custom_id.startswith("track_pick:"):
         token = custom_id.split(":", 1)[1]
@@ -370,6 +369,44 @@ def _digest_page_components(token: str, idx: int, total: int) -> list[dict]:
     }]
 
 
+def _handle_alerts(sub: str | None, opts: dict, guild_id: str) -> dict:
+    if not guild_id:
+        return {"content": "⚠️ `/alerts` must be run inside a server.",
+                "flags": EPHEMERAL}
+    conn = snapshot_store.connect(snapshot_store.default_db_path())
+    key = f"alert_channel:{guild_id}"
+    if sub == "set":
+        channel_id = opts.get("channel")
+        if not channel_id:
+            return {"content": "⚠️ no channel given.", "flags": EPHEMERAL}
+        with conn:
+            snapshot_store.set_setting(conn, key, str(channel_id))
+            # Cached default-channel map needs to forget this guild so the
+            # next tick picks up the override.
+            cache_key = "default_channels"
+            try:
+                cur = json.loads(snapshot_store.get_setting(conn, cache_key) or "{}")
+                cur.pop(guild_id, None)
+                snapshot_store.set_setting(conn, cache_key, json.dumps(cur))
+            except Exception:
+                pass
+        return {"content": f"✅ Alerts will post to <#{channel_id}>.",
+                "flags": EPHEMERAL}
+    if sub == "clear":
+        with conn:
+            conn.execute("DELETE FROM settings WHERE key=?", (key,))
+        return {"content": "✅ Override cleared — back to the system channel.",
+                "flags": EPHEMERAL}
+    if sub == "show":
+        override = snapshot_store.get_setting(conn, key)
+        if override:
+            return {"content": f"Alerts currently post to <#{override}> (override).",
+                    "flags": EPHEMERAL}
+        return {"content": "No override set; using this server's system channel.",
+                "flags": EPHEMERAL}
+    return {"content": "⚠️ unknown subcommand.", "flags": EPHEMERAL}
+
+
 def _handle_digest(opts: dict, user_id: str) -> dict:
     conn = snapshot_store.connect(snapshot_store.default_db_path())
     embeds = digest_mod.build_digest_pages(conn)
@@ -413,6 +450,8 @@ def _handle_command(payload: dict) -> dict:
         return {"content": HELP_TEXT, "flags": EPHEMERAL}
     if name == "digest":
         return _handle_digest(opts, user_id)
+    if name == "alerts":
+        return _handle_alerts(sub, opts, payload.get("guild_id") or "")
     if name == "track":
         return _handle_track(opts, user_id)
     argv = _argv_for(name, sub, opts)

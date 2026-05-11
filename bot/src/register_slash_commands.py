@@ -24,6 +24,7 @@ log = logging.getLogger("register_commands")
 SUB_COMMAND = 1
 STRING = 3
 BOOLEAN = 5
+CHANNEL = 7
 NUMBER = 10
 
 
@@ -37,6 +38,24 @@ COMMANDS = [
         "name": "help",
         "description": "Show available commands.",
         "type": 1,
+    },
+    {
+        "name": "alerts",
+        "description": "Where the live alerts message gets posted in this server.",
+        "type": 1,
+        "options": [
+            {
+                "name": "set", "description": "Pick the channel for live alerts.",
+                "type": SUB_COMMAND,
+                "options": [
+                    {"name": "channel", "description": "Channel that receives the live alerts message.",
+                     "type": CHANNEL, "required": True,
+                     "channel_types": [0, 5]},  # text + announcement
+                ],
+            },
+            {"name": "clear", "description": "Revert to the default (system) channel.", "type": SUB_COMMAND},
+            {"name": "show", "description": "Show which channel is currently selected.", "type": SUB_COMMAND},
+        ],
     },
     {
         "name": "digest",

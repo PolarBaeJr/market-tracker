@@ -96,6 +96,11 @@ def resolve_channels(conn: sqlite3.Connection, token: str,
         gid = g.get("id")
         if not gid:
             continue
+        # Per-guild override takes precedence — set via `/alerts channel`.
+        override = snapshot_store.get_setting(conn, f"alert_channel:{gid}")
+        if override:
+            resolved[gid] = override
+            continue
         existing = cached.get(gid)
         if existing:
             resolved[gid] = existing

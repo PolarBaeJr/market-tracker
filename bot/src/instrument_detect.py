@@ -112,25 +112,34 @@ def detect_candidates(query: str, max_results: int = 5) -> list[dict]:
             add(_candidate("stooq", candidate, "stock", "USD",
                            q.upper(), "US"))
 
-    # 5. Yahoo search → translate each hit to Stooq when supported, with a
-    #    Twelve Data fallback for exchanges Stooq's free feed misses.
+    # 5. Yahoo search → route to yfinance, which handles every exchange
+    #    Yahoo covers (HK, Shenzhen, TSX, KRX, SGX, ASX, EU, etc.) at
+    #    15-min delay for free. Yahoo's symbol IS the yfinance symbol.
     yahoo_hits = yahoo_search.search(q, max_results=max_results)
+    yf_ccy = {"HK": "HKD", "SZ": "CNY", "SS": "CNY", "T": "JPY",
+              "KS": "KRW", "KQ": "KRW", "SI": "SGD", "TO": "CAD",
+              "V": "CAD", "AX": "AUD", "L": "GBP", "DE": "EUR",
+              "PA": "EUR", "AS": "EUR", "MI": "EUR", "MC": "EUR",
+              "SW": "CHF", "TW": "TWD", "BK": "THB", "JK": "IDR",
+              "MX": "MXN", "TA": "ILS", "JO": "ZAR"}
+    quote_kind = {"EQUITY": "stock", "ETF": "etf", "INDEX": "index",
+                  "MUTUALFUND": "fund"}
     for hit in yahoo_hits:
         if hit.get("quote_type") == "CRYPTOCURRENCY":
             continue
-        mapping = yahoo_search.map_to_stooq(hit["symbol"])
-        if mapping:
-            stooq_sym, ccy = mapping
-            if _try_stooq(stooq_sym):
-                add(_candidate("stooq", stooq_sym, "stock", ccy,
-                               hit.get("name") or hit["symbol"],
-                               hit.get("exch_disp") or hit.get("exchange")))
+        sym = hit["symbol"]
+        # Currency: derive from Yahoo's suffix; default to USD for bare US tickers.
+        suffix = sym.rpartition(".")[2].upper() if "." in sym else ""
+        ccy = yf_ccy.get(suffix, "USD")
+        kind = quote_kind.get((hit.get("quote_type") or "").upper(), "stock")
+        add(_candidate("yfinance", sym, kind, ccy,
+                       hit.get("name") or sym,
+                       hit.get("exch_disp") or hit.get("exchange")))
         if len(results) >= max_results:
             break
 
-    # 6. Twelve Data — covers TSX, Shenzhen, KRX, SGX, ASX, etc. that
-    #    Stooq's free feed leaves out. Also acts as a fresher data source
-    #    for everything else if the user opted in.
+    # 6. Twelve Data — kept as an opt-in alternative for users who set up
+    #    a paid plan. Surfaces additional candidates beyond Yahoo's hits.
     if twelvedata.configured() and len(results) < max_results:
         td_hits = twelvedata.search(q, max_results=max_results)
         for hit in td_hits:

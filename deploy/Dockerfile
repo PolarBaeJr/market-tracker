@@ -3,7 +3,7 @@ FROM python:3.12-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends nginx supervisor cron tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir pynacl==1.5.0 websockets==13.1
+ && pip install --no-cache-dir pynacl==1.5.0 websockets==13.1 yfinance==0.2.66
 
 WORKDIR /app
 

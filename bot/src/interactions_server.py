@@ -175,7 +175,7 @@ def _finalize_track(cand: dict, name_override: str | None,
 
 def _render_picker(query: str, candidates: list[dict], token: str) -> dict:
     options = []
-    for i, c in enumerate(candidates[:25]):
+    for i, c in enumerate(candidates[:24]):  # 25 minus the cancel slot
         sym = f"{c['source']}:{c['symbol']}"
         label = (c.get("display_name") or sym)[:90]
         desc_bits = [c.get("exchange") or c.get("kind") or "",
@@ -183,12 +183,17 @@ def _render_picker(query: str, candidates: list[dict], token: str) -> dict:
         desc = " · ".join(b for b in desc_bits if b)[:90]
         options.append({"label": label, "value": str(i),
                         "description": desc[:90] or None,
-                        # Strip None description (Discord rejects it).
                         })
     # Discord disallows description=None; remove the key when blank.
     for o in options:
         if o.get("description") is None:
             del o["description"]
+    options.append({
+        "label": "Cancel",
+        "value": "cancel",
+        "description": "Don't track anything",
+        "emoji": {"name": "✖️"},
+    })
     return {
         "content": f"Multiple matches for `{query}`. Pick which one to track:",
         "flags": EPHEMERAL,
@@ -259,6 +264,11 @@ def _handle_component(payload: dict) -> dict:
         if not values:
             return {"type": UPDATE_MESSAGE,
                     "data": {"content": "⚠️ No selection.", "components": []}}
+        if values[0] == "cancel":
+            snapshot_store.pending_choices_delete(conn, token)
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "Cancelled — nothing added.",
+                             "components": []}}
         try:
             idx = int(values[0])
             cand = pending["payload"]["candidates"][idx]

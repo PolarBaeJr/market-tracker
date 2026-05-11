@@ -18,7 +18,30 @@ from urllib.request import Request, urlopen
 log = logging.getLogger("sources.coingecko")
 
 ENDPOINT = "https://api.coingecko.com/api/v3/simple/price"
+SEARCH_ENDPOINT = "https://api.coingecko.com/api/v3/search"
 TIMEOUT = 15
+
+
+def search(query: str) -> dict | None:
+    """Find the top coin matching `query`. Returns {id, name, symbol} or None."""
+    if not query:
+        return None
+    url = f"{SEARCH_ENDPOINT}?{urlencode({'query': query})}"
+    req = Request(url, headers={
+        "User-Agent": "market-tracker-bot/1.0",
+        "Accept": "application/json",
+    })
+    try:
+        with urlopen(req, timeout=TIMEOUT) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+        log.warning("coingecko search failed: %s", exc)
+        return None
+    coins = (data or {}).get("coins") or []
+    if not coins:
+        return None
+    return {"id": coins[0]["id"], "name": coins[0].get("name"),
+            "symbol": (coins[0].get("symbol") or "").lower()}
 
 
 def fetch(symbols: list[str]) -> dict[str, dict]:

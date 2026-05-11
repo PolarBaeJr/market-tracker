@@ -22,6 +22,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import instrument_detect
 import manage
 import snapshot_store
 
@@ -124,6 +125,48 @@ def _argv_for(command: str, sub: str | None, opts: dict) -> list[str] | None:
     return None
 
 
+def _handle_track(opts: dict) -> dict:
+    query = (opts.get("symbol") or "").strip()
+    if not query:
+        return {"content": "⚠️ symbol is required."}
+    detected = instrument_detect.detect(query)
+    if not detected:
+        return {"content": (
+            f"⚠️ couldn't find `{query}` on any source. "
+            f"Try a different symbol or use `/instrument add` with explicit source."
+        )}
+    iid = f"{detected['source']}:{detected['symbol']}"
+    display = (opts.get("name") or detected["display_name"]).strip()
+    argv = ["instrument", "add", iid, detected["kind"], detected["source"],
+            detected["symbol"], display]
+    if detected.get("currency"):
+        argv += ["--currency", detected["currency"]]
+    code, msg = manage.run(argv)
+    if code != 0:
+        return {"content": f"⚠️ {msg}"}
+
+    lines = [
+        f"✅ Tracking **{display}** (`{iid}`)",
+        f"source: `{detected['source']}` · symbol: `{detected['symbol']}` · "
+        f"currency: `{detected.get('currency') or '?'}` · kind: `{detected['kind']}`",
+    ]
+    shares = opts.get("shares")
+    cost = opts.get("cost")
+    if shares is not None and cost is not None:
+        h_argv = ["holding", "set", iid,
+                  "--shares", str(shares), "--cost", str(cost)]
+        h_code, h_msg = manage.run(h_argv)
+        if h_code == 0:
+            lines.append(
+                f"Holding set: {shares} @ {cost} {detected.get('currency') or ''}"
+            )
+        else:
+            lines.append(f"⚠️ holding not set: {h_msg}")
+    elif shares is not None or cost is not None:
+        lines.append("(provide both `shares` and `cost` to record a holding)")
+    return {"content": "\n".join(lines)}
+
+
 def _handle_command(payload: dict) -> dict:
     data = payload.get("data") or {}
     name = data.get("name")
@@ -132,6 +175,8 @@ def _handle_command(payload: dict) -> dict:
         return {"content": "pong 🟢"}
     if name == "help":
         return {"content": HELP_TEXT, "flags": 64}  # ephemeral
+    if name == "track":
+        return _handle_track(opts)
     argv = _argv_for(name, sub, opts)
     if not argv:
         return {"content": f"⚠️ couldn't parse `/{name} {sub or ''}`."}
@@ -142,6 +187,7 @@ def _handle_command(payload: dict) -> dict:
 
 HELP_TEXT = (
     "**Slash commands**\n"
+    "`/track symbol:<AAPL|bitcoin|5.HK|…> [name:] [shares:] [cost:]` — easiest way to add something\n"
     "`/holding set instrument:<id> shares:<n> cost:<n>` — add or update a position\n"
     "`/holding remove instrument:<id>` — drop a position\n"
     "`/holding list` — show every position\n"

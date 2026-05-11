@@ -39,6 +39,17 @@ COMMANDS = [
         "type": 1,
     },
     {
+        "name": "track",
+        "description": "Add an instrument by symbol — bot picks the source.",
+        "type": 1,
+        "options": [
+            {"name": "symbol", "description": "AAPL, bitcoin, 5.HK, ^SPX, etc.", "type": STRING, "required": True},
+            {"name": "name", "description": "Display name (defaults to symbol)", "type": STRING, "required": False},
+            {"name": "shares", "description": "If you own some, the count", "type": NUMBER, "required": False},
+            {"name": "cost", "description": "Avg cost per share if shares is set", "type": NUMBER, "required": False},
+        ],
+    },
+    {
         "name": "holding",
         "description": "Manage portfolio holdings.",
         "type": 1,

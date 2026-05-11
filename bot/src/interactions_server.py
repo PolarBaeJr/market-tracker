@@ -22,6 +22,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 import instrument_detect
 import manage
@@ -39,6 +40,8 @@ MESSAGE_COMPONENT = 3
 # Response types
 PONG = 1
 CHANNEL_MESSAGE_WITH_SOURCE = 4
+DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE = 5
+DEFERRED_UPDATE_MESSAGE = 6
 UPDATE_MESSAGE = 7
 
 # Component types
@@ -308,6 +311,29 @@ HELP_TEXT = (
 )
 
 
+def _patch_followup(application_id: str, token: str, data: dict) -> None:
+    """Update the deferred response message after the slow work completes.
+    Uses the interaction token, which itself authorizes the call — no bot
+    token header is needed."""
+    if not application_id or not token:
+        log.warning("missing app_id/token for follow-up")
+        return
+    url = (f"https://discord.com/api/v10/webhooks/"
+           f"{application_id}/{token}/messages/@original")
+    req = Request(url, data=json.dumps(data).encode(), method="PATCH",
+                  headers={"Content-Type": "application/json",
+                           "User-Agent": "market-tracker-bot/1.0"})
+    try:
+        urlopen(req, timeout=15)
+    except Exception as exc:
+        log.warning("follow-up failed: %s", exc)
+
+
+# Commands whose handler exceeds Discord's 3s timeout. Deferred responses
+# ack within milliseconds then PATCH the real reply via webhook.
+DEFERRED_COMMANDS = {"track"}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         if self.path != "/interactions":
@@ -337,6 +363,25 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"type": PONG})
             return
         if itype == APPLICATION_COMMAND:
+            cmd_name = (payload.get("data") or {}).get("name")
+            if cmd_name in DEFERRED_COMMANDS:
+                # Ack now; PATCH the actual message via webhook after we've
+                # finished the slow detection work.
+                self._json({"type": DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+                            "data": {"flags": EPHEMERAL}})
+                try:
+                    msg = _handle_command(payload)
+                except Exception as exc:
+                    log.exception("deferred command failed")
+                    msg = {"content": f"⚠️ internal error: {exc}"}
+                # Discord's follow-up endpoint rejects the `flags` field on
+                # PATCH, and won't render `components` unless `content` is set.
+                msg.pop("flags", None)
+                if "content" not in msg:
+                    msg["content"] = ""
+                _patch_followup(payload.get("application_id"),
+                                payload.get("token"), msg)
+                return
             try:
                 msg = _handle_command(payload)
             except Exception as exc:

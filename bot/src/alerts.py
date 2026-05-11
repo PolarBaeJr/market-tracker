@@ -592,29 +592,43 @@ def _scope_to_marker(scope: str, kind: str) -> str | None:
 
 def _markers_for_entity(conn, today_date, scope_prefix: str | None,
                         scope_match: str | None = None) -> list[str]:
-    """Return marker strings for everything in alerts_state today that
-    matches the entity's scope pattern."""
+    """Return concise marker badges for what fired today for this entity.
+    Collapses to the single most-significant high and low marker so we
+    don't print `ATH high, 365d high, 90d high` (the ATH implies the
+    others). Retreat / vs-prev style markers are kept separately."""
     if scope_prefix:
         rows = conn.execute(
             "SELECT kind, scope FROM alerts_state WHERE ymd LIKE ? AND scope LIKE ?",
             (today_date.isoformat() + "%", scope_prefix + "%"),
         ).fetchall()
-    elif scope_match:
-        rows = conn.execute(
-            "SELECT kind, scope FROM alerts_state WHERE ymd LIKE ? AND scope IN ("
-            + ",".join("?" * len(scope_match.split(","))) + ")",
-            tuple([today_date.isoformat() + "%"] + scope_match.split(",")),
-        ).fetchall()
     else:
         return []
-    seen = set()
-    out = []
+
+    def _priority(marker: str) -> int:
+        return _MARKER_ORDER.index(marker) if marker in _MARKER_ORDER else 99
+
+    top_high: str | None = None
+    top_low: str | None = None
+    extras: list[str] = []
     for r in rows:
         m = _scope_to_marker(r["scope"], r["kind"])
-        if m and m not in seen:
-            seen.add(m)
-            out.append(m)
-    out.sort(key=lambda m: _MARKER_ORDER.index(m) if m in _MARKER_ORDER else 99)
+        if not m:
+            continue
+        if m.endswith(" high"):
+            if top_high is None or _priority(m) < _priority(top_high):
+                top_high = m
+        elif m.endswith(" low"):
+            if top_low is None or _priority(m) < _priority(top_low):
+                top_low = m
+        elif m not in extras:
+            extras.append(m)
+
+    out = []
+    if top_high:
+        out.append(top_high)
+    if top_low:
+        out.append(top_low)
+    out.extend(extras)
     return out
 
 

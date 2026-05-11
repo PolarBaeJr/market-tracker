@@ -20,11 +20,12 @@ COPY deploy/supervisord.conf /etc/supervisor/conf.d/market-tracker.conf
 COPY deploy/cron.sh /app/cron.sh
 COPY deploy/tick.sh /app/tick.sh
 COPY deploy/digest.sh /app/digest.sh
+COPY deploy/commands.sh /app/commands.sh
 COPY deploy/run-once.sh /app/run-once.sh
 COPY deploy/entrypoint.sh /app/entrypoint.sh
 COPY deploy/crontab /etc/cron.d/market-tracker
 
-RUN chmod +x /app/cron.sh /app/tick.sh /app/digest.sh /app/run-once.sh /app/entrypoint.sh \
+RUN chmod +x /app/cron.sh /app/tick.sh /app/digest.sh /app/commands.sh /app/run-once.sh /app/entrypoint.sh \
  && chmod 0644 /etc/cron.d/market-tracker \
  && crontab /etc/cron.d/market-tracker
 

@@ -6,3 +6,4 @@ CRON_TZ=America/Toronto
 0 9 * * * root /app/cron.sh
 */15 * * * * root /app/tick.sh
 0 16 * * 1-5 root /app/digest.sh
+*/2 * * * * root /app/commands.sh

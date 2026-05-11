@@ -11,17 +11,22 @@ if [ ! -f "$DB" ] && [ -d "$SNAPS" ] && [ -n "$(ls -A "$SNAPS" 2>/dev/null || tr
   python3 /app/bot/src/migrate_to_sqlite.py --snapshots "$SNAPS" --db "$DB"
 fi
 
-# Seed an instruments.toml if none exists on the persistent volume so the
-# user has a known place to edit holdings.
+# First-boot seed: only sync the TOML when the instruments table is empty.
+# After that, the DB is authoritative and the user manages via commands.
 CFG=/var/lib/fx_monitor/instruments.toml
 if [ ! -f "$CFG" ] && [ -f /app/bot/instruments.toml.example ]; then
   echo "[$(date -u +%FT%TZ)] seeding $CFG from example"
   cp /app/bot/instruments.toml.example "$CFG"
 fi
 
-# Sync TOML -> DB on every container start.
-echo "[$(date -u +%FT%TZ)] syncing instruments config"
-python3 /app/bot/src/instruments_pipeline.py --db "$DB" --config "$CFG" --sync || \
-  echo "instruments sync failed (continuing)"
+INSTRUMENT_COUNT=$(python3 -c "import sqlite3; c=sqlite3.connect('$DB'); \
+  print(c.execute('SELECT COUNT(*) FROM instruments').fetchone()[0])" 2>/dev/null || echo 0)
+if [ "$INSTRUMENT_COUNT" = "0" ]; then
+  echo "[$(date -u +%FT%TZ)] empty instruments table; seeding from $CFG"
+  python3 /app/bot/src/instruments_pipeline.py --db "$DB" --config "$CFG" --sync || \
+    echo "instruments seed failed (continuing)"
+else
+  echo "[$(date -u +%FT%TZ)] $INSTRUMENT_COUNT instruments already configured; skipping TOML sync"
+fi
 
 exec /app/cron.sh

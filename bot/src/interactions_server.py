@@ -350,7 +350,7 @@ def _handle_command(payload: dict) -> dict:
     user = (payload.get("member") or {}).get("user") or payload.get("user") or {}
     user_id = user.get("id") or ""
     if name == "ping":
-        return {"content": "pong 🟢"}
+        return {"content": "pong 🟢", "flags": EPHEMERAL}
     if name == "help":
         return {"content": HELP_TEXT, "flags": EPHEMERAL}
     if name == "digest":
@@ -359,10 +359,13 @@ def _handle_command(payload: dict) -> dict:
         return _handle_track(opts, user_id)
     argv = _argv_for(name, sub, opts)
     if not argv:
-        return {"content": f"⚠️ couldn't parse `/{name} {sub or ''}`."}
+        return {"content": f"⚠️ couldn't parse `/{name} {sub or ''}`.",
+                "flags": EPHEMERAL}
     code, msg = manage.run(argv)
     prefix = "✅" if code == 0 else "⚠️"
-    return {"content": f"{prefix} ```\n{msg}\n```"}
+    # /holding and /instrument responses stay private — they only matter
+    # to the user who invoked them.
+    return {"content": f"{prefix} ```\n{msg}\n```", "flags": EPHEMERAL}
 
 
 HELP_TEXT = (

@@ -18,6 +18,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import alerts
+import discord_helpers
 import snapshot_store
 
 # ----- Configuration -----
@@ -503,7 +504,7 @@ def _run_tick(conn) -> int:
     log.info("Tick: oil=%s wise=%s ticks=%d", "ok" if oil else "miss", "ok" if wise else "miss", ticks_count)
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channel_id = os.environ.get("DISCORD_CHANNEL_ID", "").strip()
+    channel_id = discord_helpers.resolve_channel_from_env(conn)
     if bot_token and channel_id:
         rates_today = today.get("rates") or {}
         try:
@@ -600,7 +601,7 @@ def main(argv: list[str] | None = None) -> int:
         post_to_discord(discord_report, DISCORD_WEBHOOK)
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channel_id = os.environ.get("DISCORD_CHANNEL_ID", "").strip()
+    channel_id = discord_helpers.resolve_channel_from_env(conn)
     if bot_token and channel_id:
         try:
             fired = alerts.check_and_alert(

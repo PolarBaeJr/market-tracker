@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 import alerts
+import discord_helpers
 import portfolio
 import snapshot_store
 
@@ -198,9 +199,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channel_id = os.environ.get("DISCORD_CHANNEL_ID", "").strip()
+    channel_id = discord_helpers.resolve_channel(
+        conn, bot_token,
+        os.environ.get("DISCORD_CHANNEL_ID", "").strip() or None,
+    )
     if not bot_token or not channel_id:
-        log.error("DISCORD_BOT_TOKEN / DISCORD_CHANNEL_ID not set; nothing to send.")
+        log.error("Bot token missing or no channel could be resolved.")
         return 1
     ok = post_digest(conn, bot_token, channel_id)
     if not ok:

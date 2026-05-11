@@ -524,8 +524,8 @@ def _instrument_alerts(conn, today_date):
 
 def _scope_label(scope: str) -> str:
     return {
-        "7d": "7d", "30d": "30d", "90d": "90d",
-        "365d": "365d", "alltime": "ATH", "today": "today",
+        "7d": "7-day", "30d": "30-day", "90d": "90-day",
+        "365d": "365-day", "alltime": "all-time", "today": "today's",
     }.get(scope, scope)
 
 
@@ -575,7 +575,7 @@ def _kind_text(a: dict) -> str:
     if kind == "retreat":
         return "retreat"
     if kind == "below_yesterday":
-        return "vs prev"
+        return "below yesterday"
     return kind
 
 
@@ -642,29 +642,28 @@ def _render(alerts: list[dict], today_date) -> dict:
 
 # Display order of markers; higher priority shows first.
 _MARKER_ORDER = [
-    "ATH high", "365d high", "90d high", "30d high", "7d high",
-    "ATH low",  "365d low",  "90d low",  "30d low",  "7d low",
-    "retreat", "vs prev",
+    "all-time high", "365-day high", "90-day high", "30-day high", "7-day high",
+    "all-time low",  "365-day low",  "90-day low",  "30-day low",  "7-day low",
+    "retreat", "below yesterday",
 ]
 
 
 def _scope_to_marker(scope: str, kind: str) -> str | None:
-    """Translate an alerts_state scope into a short marker badge for the
+    """Translate an alerts_state scope into a marker badge for the
     snapshot line."""
+    direction = "high" if kind == "new_high" else "low"
     if scope.startswith("hkd_cad_"):
         window = scope[len("hkd_cad_"):]
-        win_lbl = "ATH" if window == "alltime" else window
-        return f"{win_lbl} {'high' if kind == 'new_high' else 'low'}"
+        return f"{_scope_label(window)} {direction}"
     if scope == "wise_effective_alltime":
-        return f"ATH {'high' if kind == 'new_high' else 'low'}"
+        return f"all-time {direction}"
     if scope == "wise_effective_retreat":
         return "retreat"
     if scope == "wise_effective_below_yesterday":
-        return "vs prev"
+        return "below yesterday"
     if scope.startswith("inst:"):
         window = scope.split(":")[-1]
-        win_lbl = "ATH" if window == "alltime" else window
-        return f"{win_lbl} {'high' if kind == 'new_high' else 'low'}"
+        return f"{_scope_label(window)} {direction}"
     return None
 
 
@@ -858,12 +857,13 @@ def _format_snapshot_block(s: dict) -> str:
     if peak is not None and peak_pct is not None and abs(peak_pct) > 1e-6:
         c = _delta_color(peak_pct)
         detail_parts.append(
-            f"peak {_short_val(peak, None)}  {c}{peak_pct:+.2f}%{_ANSI['reset']}"
+            f"today's peak {_short_val(peak, None)}  "
+            f"{c}{peak_pct:+.2f}%{_ANSI['reset']}"
         )
     if vs_prev is not None:
         c = _delta_color(vs_prev)
         detail_parts.append(
-            f"vs yest  {c}{vs_prev:+.2f}%{_ANSI['reset']}"
+            f"vs yesterday  {c}{vs_prev:+.2f}%{_ANSI['reset']}"
         )
 
     lines = [head]

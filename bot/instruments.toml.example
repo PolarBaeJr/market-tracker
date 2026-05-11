@@ -1,0 +1,115 @@
+# Market Tracker — instruments + holdings config.
+#
+# This file is auto-seeded into /var/lib/fx_monitor/instruments.toml on
+# first container start. Edit that path on the Pi (mounted in the volume),
+# then re-sync:
+#   docker exec market-tracker python3 /app/bot/src/instruments_pipeline.py --sync
+# or simply restart the container — sync runs on every boot.
+#
+# Each [[instrument]] declares something to fetch quotes for.
+# Each [[holding]] declares a position you own (shares + avg cost).
+
+# ===== STOCKS / ETFs / INDICES via Stooq (free, no key) =====
+#
+# Verified working suffixes on Stooq's free light endpoint (May 2026):
+#   .us → NYSE, NASDAQ            ✅ AAPL.US, SPY.US, VTI.US, VOO.US
+#   .hk → Hong Kong Stock Exchange ✅ 5.HK (HSBC), 700.HK (Tencent)
+#   .jp → Tokyo Stock Exchange    ✅ 7203.JP (Toyota)
+#   .cn → Shanghai Stock Exchange ✅ 600519.CN (Kweichow Moutai)
+#   ^   → US indices              ✅ ^SPX, ^NDX, ^DJI, ^HSI
+#
+# Known to NOT work on free Stooq (returns N/D):
+#   TSX (.ca / .to), SGX (.sg), KRX (.kr), Korean indices, ^N225, ^GSPC.
+# If you need these, sign up for Twelve Data (800 req/day free) and ask
+# Claude to add the twelvedata source module.
+
+[[instrument]]
+id = "stooq:aapl.us"
+kind = "stock"
+source = "stooq"
+symbol = "aapl.us"
+display_name = "Apple"
+currency = "USD"
+include_in_digest = true
+
+[[instrument]]
+id = "stooq:spy.us"
+kind = "etf"
+source = "stooq"
+symbol = "spy.us"
+display_name = "S&P 500 (SPY)"
+currency = "USD"
+include_in_digest = true
+
+[[instrument]]
+id = "stooq:^spx"
+kind = "index"
+source = "stooq"
+symbol = "^spx"
+display_name = "S&P 500 index"
+currency = "USD"
+include_in_digest = true
+
+[[instrument]]
+id = "stooq:5.hk"
+kind = "stock"
+source = "stooq"
+symbol = "5.hk"
+display_name = "HSBC Holdings"
+currency = "HKD"
+include_in_digest = true
+
+[[instrument]]
+id = "stooq:700.hk"
+kind = "stock"
+source = "stooq"
+symbol = "700.hk"
+display_name = "Tencent"
+currency = "HKD"
+include_in_digest = true
+
+[[instrument]]
+id = "stooq:^hsi"
+kind = "index"
+source = "stooq"
+symbol = "^hsi"
+display_name = "Hang Seng index"
+currency = "HKD"
+include_in_digest = true
+
+# ===== CRYPTO via CoinGecko (free, no key) =====
+# `symbol` is the CoinGecko id (not the ticker). Find ids at
+#   https://api.coingecko.com/api/v3/coins/list
+
+[[instrument]]
+id = "coingecko:bitcoin"
+kind = "crypto"
+source = "coingecko"
+symbol = "bitcoin"
+display_name = "Bitcoin"
+currency = "USD"
+include_in_digest = true
+
+[[instrument]]
+id = "coingecko:ethereum"
+kind = "crypto"
+source = "coingecko"
+symbol = "ethereum"
+display_name = "Ethereum"
+currency = "USD"
+include_in_digest = true
+
+# ===== HOLDINGS =====
+# shares: number of units owned. cost_basis: average cost per unit, in the
+# instrument's native currency. Leave the [[holding]] tables empty if you
+# only want quotes, no portfolio math.
+
+[[holding]]
+instrument = "stooq:aapl.us"
+shares = 10
+cost_basis = 175.50
+
+[[holding]]
+instrument = "coingecko:bitcoin"
+shares = 0.05
+cost_basis = 45000

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 import alerts
+import portfolio
 import snapshot_store
 
 
@@ -92,10 +93,69 @@ def _hkd_cad_section(conn: sqlite3.Connection, today_date: date) -> list[str]:
     ]
 
 
+def _instrument_lines(conn: sqlite3.Connection, today_date: date) -> list[tuple[str, list[str]]]:
+    """One block per enabled instrument with `include_in_digest=1`."""
+    blocks: list[tuple[str, list[str]]] = []
+    for inst in snapshot_store.list_instruments(conn, enabled_only=True):
+        if not inst.get("include_in_digest"):
+            continue
+        iid = inst["id"]
+        rng = snapshot_store.today_range(conn, iid, today_date)
+        prev = snapshot_store.previous_close(conn, iid, today_date)
+        latest = snapshot_store.latest_price(conn, iid)
+        if not latest:
+            continue
+        price = latest["price"]
+        peak = rng["high"] if rng else price
+        low = rng["low"] if rng else price
+        net = peak - low if peak is not None and low is not None else None
+        net_pct = (net / low * 100) if (net is not None and low) else None
+        vs_prev = (
+            (price - prev["close"]) / prev["close"] * 100
+            if prev and prev.get("close") else None
+        )
+        lines = [
+            f"Current           {_fmt_rate(price, 4)} {inst.get('currency') or ''}".rstrip(),
+            f"Today's peak      {_fmt_rate(peak, 4)}",
+            f"Today's minimum   {_fmt_rate(low, 4)}",
+            f"Net diff (range)  {_fmt_rate(net, 4)}  ({_fmt_pct(net_pct)})",
+            f"vs prev close     {_fmt_pct(vs_prev)}",
+        ]
+        blocks.append((f"{inst['display_name']} ({inst.get('kind') or ''})".strip(), lines))
+    return blocks
+
+
+def _portfolio_section(conn: sqlite3.Connection, today_date: date) -> list[str]:
+    p = portfolio.compute(conn, today_date)
+    positions = p["positions"]
+    if not positions:
+        return []
+    totals = p["totals"]
+    lines: list[str] = []
+    if totals.get("market_value_cad") is not None:
+        lines.append(
+            f"Total CAD value   {_fmt_money(totals['market_value_cad'], 2)}  "
+            f"P/L {_fmt_money(totals.get('pl_cad'), 2)}  "
+            f"({_fmt_pct(totals.get('pl_pct'))})"
+        )
+        lines.append("")
+    for pos in positions:
+        sym = pos["display_name"]
+        cur = pos.get("currency") or ""
+        line = (
+            f"{sym:<20} {pos['shares']:>10.4f} @ {_fmt_money(pos['last_price'], 2):>10} {cur:<3} "
+            f"{_fmt_pct(pos.get('day_change_pct')):>8}  "
+            f"P/L {_fmt_money(pos.get('pl_native'), 2)} ({_fmt_pct(pos.get('pl_pct'))})"
+        )
+        lines.append(line)
+    return lines
+
+
 def build_digest(conn: sqlite3.Connection, today_date: date | None = None) -> str:
     today_date = today_date or date.today()
     header = f"📊 **Market close — {today_date.strftime('%a %b %d, %Y')}**"
     parts: list[str] = [header]
+
     for name, fn in _REGISTRY:
         try:
             lines = fn(conn, today_date)
@@ -104,6 +164,16 @@ def build_digest(conn: sqlite3.Connection, today_date: date | None = None) -> st
             lines = [f"(section failed: {exc})"]
         body = "\n".join(lines)
         parts.append(f"\n**{name}**\n```\n{body}\n```")
+
+    for title, lines in _instrument_lines(conn, today_date):
+        body = "\n".join(lines)
+        parts.append(f"\n**{title}**\n```\n{body}\n```")
+
+    portfolio_lines = _portfolio_section(conn, today_date)
+    if portfolio_lines:
+        body = "\n".join(portfolio_lines)
+        parts.append(f"\n**Portfolio**\n```\n{body}\n```")
+
     return "".join(parts)
 
 

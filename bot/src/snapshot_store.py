@@ -49,7 +49,209 @@ CREATE TABLE IF NOT EXISTS wise_ticks (
 
 CREATE INDEX IF NOT EXISTS idx_news_date ON news(date);
 CREATE INDEX IF NOT EXISTS idx_wise_ticks_date ON wise_ticks(date);
+
+-- Generic instrument tables (stocks, ETFs, crypto, additional FX pairs).
+-- The existing snapshots/wise_ticks tables stay as-is for the FX/Wise pipeline;
+-- these new tables back the portfolio/stocks features.
+CREATE TABLE IF NOT EXISTS instruments (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  source TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  currency TEXT,
+  config TEXT,
+  include_in_digest INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS price_ticks (
+  instrument_id TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  price REAL NOT NULL,
+  PRIMARY KEY (instrument_id, ts),
+  FOREIGN KEY (instrument_id) REFERENCES instruments(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_price_ticks_instrument_ts
+  ON price_ticks(instrument_id, ts);
+
+CREATE TABLE IF NOT EXISTS daily_close (
+  instrument_id TEXT NOT NULL,
+  date TEXT NOT NULL,
+  open REAL,
+  high REAL,
+  low REAL,
+  close REAL,
+  volume REAL,
+  PRIMARY KEY (instrument_id, date),
+  FOREIGN KEY (instrument_id) REFERENCES instruments(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS holdings (
+  instrument_id TEXT PRIMARY KEY,
+  shares REAL NOT NULL,
+  cost_basis REAL NOT NULL,
+  notes TEXT,
+  FOREIGN KEY (instrument_id) REFERENCES instruments(id) ON DELETE CASCADE
+);
 """
+
+
+def upsert_instrument(conn: sqlite3.Connection, inst: dict) -> None:
+    """inst keys: id, kind, source, symbol, display_name, currency,
+    config (dict, json-encoded), include_in_digest, enabled."""
+    cfg = inst.get("config")
+    cfg_json = json.dumps(cfg) if isinstance(cfg, dict) else (cfg or None)
+    conn.execute(
+        """INSERT INTO instruments
+            (id, kind, source, symbol, display_name, currency, config,
+             include_in_digest, enabled, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             kind=excluded.kind, source=excluded.source, symbol=excluded.symbol,
+             display_name=excluded.display_name, currency=excluded.currency,
+             config=excluded.config,
+             include_in_digest=excluded.include_in_digest,
+             enabled=excluded.enabled,
+             updated_at=excluded.updated_at""",
+        (
+            inst["id"], inst["kind"], inst["source"], inst["symbol"],
+            inst["display_name"], inst.get("currency"), cfg_json,
+            1 if inst.get("include_in_digest", True) else 0,
+            1 if inst.get("enabled", True) else 0,
+            datetime.now().isoformat(),
+        ),
+    )
+
+
+def upsert_holding(conn: sqlite3.Connection, instrument_id: str,
+                   shares: float, cost_basis: float, notes: str | None = None) -> None:
+    conn.execute(
+        """INSERT INTO holdings (instrument_id, shares, cost_basis, notes)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(instrument_id) DO UPDATE SET
+             shares=excluded.shares, cost_basis=excluded.cost_basis, notes=excluded.notes""",
+        (instrument_id, shares, cost_basis, notes),
+    )
+
+
+def delete_holding(conn: sqlite3.Connection, instrument_id: str) -> None:
+    conn.execute("DELETE FROM holdings WHERE instrument_id=?", (instrument_id,))
+
+
+def list_instruments(conn: sqlite3.Connection, enabled_only: bool = True) -> list[dict]:
+    sql = "SELECT * FROM instruments"
+    if enabled_only:
+        sql += " WHERE enabled=1"
+    sql += " ORDER BY kind, display_name"
+    out: list[dict] = []
+    for row in conn.execute(sql).fetchall():
+        d = dict(row)
+        if d.get("config"):
+            try:
+                d["config"] = json.loads(d["config"])
+            except Exception:
+                pass
+        out.append(d)
+    return out
+
+
+def get_instrument(conn: sqlite3.Connection, instrument_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM instruments WHERE id=?", (instrument_id,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    if d.get("config"):
+        try:
+            d["config"] = json.loads(d["config"])
+        except Exception:
+            pass
+    return d
+
+
+def list_holdings(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        """SELECT h.instrument_id, h.shares, h.cost_basis, h.notes,
+                  i.kind, i.source, i.symbol, i.display_name, i.currency
+           FROM holdings h JOIN instruments i ON i.id = h.instrument_id
+           WHERE i.enabled=1
+           ORDER BY i.kind, i.display_name"""
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def append_price_tick(conn: sqlite3.Connection, instrument_id: str,
+                      ts: str, price: float) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO price_ticks (instrument_id, ts, price) VALUES (?, ?, ?)",
+        (instrument_id, ts, price),
+    )
+
+
+def upsert_daily_close(conn: sqlite3.Connection, instrument_id: str, day: str,
+                       open_: float | None, high: float | None, low: float | None,
+                       close: float | None, volume: float | None) -> None:
+    conn.execute(
+        """INSERT INTO daily_close (instrument_id, date, open, high, low, close, volume)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(instrument_id, date) DO UPDATE SET
+             open=COALESCE(excluded.open, daily_close.open),
+             high=COALESCE(MAX(daily_close.high, excluded.high), excluded.high, daily_close.high),
+             low=COALESCE(MIN(daily_close.low, excluded.low), excluded.low, daily_close.low),
+             close=COALESCE(excluded.close, daily_close.close),
+             volume=COALESCE(excluded.volume, daily_close.volume)""",
+        (instrument_id, day, open_, high, low, close, volume),
+    )
+
+
+def latest_price(conn: sqlite3.Connection, instrument_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT ts, price FROM price_ticks WHERE instrument_id=? "
+        "ORDER BY ts DESC LIMIT 1",
+        (instrument_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def today_range(conn: sqlite3.Connection, instrument_id: str, today: date) -> dict | None:
+    """Min/max/first/last tick today for the given instrument."""
+    rows = conn.execute(
+        "SELECT ts, price FROM price_ticks WHERE instrument_id=? "
+        "AND ts >= ? AND ts < ? ORDER BY ts ASC",
+        (instrument_id, today.isoformat() + "T00:00:00",
+         (today + timedelta(days=1)).isoformat() + "T00:00:00"),
+    ).fetchall()
+    if not rows:
+        return None
+    prices = [r["price"] for r in rows]
+    return {
+        "first": rows[0]["price"], "last": rows[-1]["price"],
+        "high": max(prices), "low": min(prices),
+        "first_ts": rows[0]["ts"], "last_ts": rows[-1]["ts"],
+        "count": len(rows),
+    }
+
+
+def previous_close(conn: sqlite3.Connection, instrument_id: str, today: date) -> dict | None:
+    """Most recent daily_close strictly before `today`. Falls back to the last
+    price tick from a prior day if no daily_close row exists yet."""
+    row = conn.execute(
+        "SELECT date, close FROM daily_close WHERE instrument_id=? AND date<? "
+        "AND close IS NOT NULL ORDER BY date DESC LIMIT 1",
+        (instrument_id, today.isoformat()),
+    ).fetchone()
+    if row and row["close"] is not None:
+        return {"date": row["date"], "close": row["close"]}
+    tick = conn.execute(
+        "SELECT ts, price FROM price_ticks WHERE instrument_id=? AND ts < ? "
+        "ORDER BY ts DESC LIMIT 1",
+        (instrument_id, today.isoformat() + "T00:00:00"),
+    ).fetchone()
+    if tick:
+        return {"date": tick["ts"][:10], "close": tick["price"]}
+    return None
 
 
 def default_snapshots_dir() -> Path:

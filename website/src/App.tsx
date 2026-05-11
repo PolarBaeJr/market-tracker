@@ -5,12 +5,13 @@ import { TodayPage } from "@/pages/TodayPage";
 import { FxPage } from "@/pages/FxPage";
 import { OilPage } from "@/pages/OilPage";
 import { NewsPage } from "@/pages/NewsPage";
+import { PortfolioPage } from "@/pages/PortfolioPage";
 import { loadSnapshot, pickVerdict } from "@/lib/marketData";
 import type { DashboardData } from "@/types";
 
-type PageId = "today" | "fx" | "oil" | "news";
+type PageId = "today" | "portfolio" | "fx" | "oil" | "news";
 
-const PAGES: PageId[] = ["today", "fx", "oil", "news"];
+const PAGES: PageId[] = ["today", "portfolio", "fx", "oil", "news"];
 
 function Nav({
   active,
@@ -23,6 +24,7 @@ function Nav({
 }) {
   const tabs: Array<{ id: PageId; label: string; count?: number }> = [
     { id: "today", label: "Today" },
+    { id: "portfolio", label: "Portfolio" },
     { id: "fx", label: "FX" },
     { id: "oil", label: "Oil" },
     { id: "news", label: "News", count: counts.news },
@@ -147,6 +149,7 @@ export default function App() {
       <Nav active={page} onChange={setPage} counts={counts} />
       <main>
         {page === "today" && <TodayPage snapshot={snapshot} />}
+        {page === "portfolio" && <PortfolioPage snapshot={snapshot} />}
         {page === "fx" && <FxPage snapshot={snapshot} />}
         {page === "oil" && <OilPage snapshot={snapshot} />}
         {page === "news" && <NewsPage snapshot={snapshot} />}

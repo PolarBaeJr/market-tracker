@@ -7,6 +7,7 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY bot/ /app/bot/
+COPY bot/instruments.toml.example /app/bot/instruments.toml.example
 COPY website/build_data.py /app/website/build_data.py
 COPY website/dist/ /usr/share/nginx/html/
 

@@ -13,6 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "bot" / "src"))
 
+import portfolio  # noqa: E402
 import snapshot_store  # noqa: E402
 
 
@@ -60,11 +61,41 @@ def main(argv: list[str] | None = None) -> int:
     else:
         windows = []
 
+    instruments = snapshot_store.list_instruments(conn, enabled_only=True)
+    today_date = snaps[-1][0] if snaps else None
+    instrument_blocks = []
+    for inst in instruments:
+        iid = inst["id"]
+        latest_tick = snapshot_store.latest_price(conn, iid)
+        rng = snapshot_store.today_range(conn, iid, today_date) if today_date else None
+        prev = snapshot_store.previous_close(conn, iid, today_date) if today_date else None
+        history = conn.execute(
+            "SELECT date, close FROM daily_close WHERE instrument_id=? "
+            "AND close IS NOT NULL ORDER BY date ASC",
+            (iid,),
+        ).fetchall()
+        instrument_blocks.append({
+            "id": iid,
+            "kind": inst.get("kind"),
+            "display_name": inst.get("display_name"),
+            "currency": inst.get("currency"),
+            "source": inst.get("source"),
+            "include_in_digest": bool(inst.get("include_in_digest")),
+            "latest": latest_tick,
+            "today_range": rng,
+            "prev_close": prev,
+            "history": [{"date": r["date"], "close": r["close"]} for r in history],
+        })
+
+    portfolio_data = portfolio.compute(conn, today_date) if today_date else {"positions": [], "totals": {}}
+
     out = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "series": series,
         "latest": latest,
         "windows": windows,
+        "instruments": instrument_blocks,
+        "portfolio": portfolio_data,
     }
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

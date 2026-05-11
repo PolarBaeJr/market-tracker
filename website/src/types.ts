@@ -63,11 +63,58 @@ export type Snapshot = {
   news: NewsItem[];
 };
 
+export type InstrumentBlock = {
+  id: string;
+  kind: string | null;
+  display_name: string;
+  currency: string | null;
+  source: string;
+  include_in_digest: boolean;
+  latest: { ts: string; price: number } | null;
+  today_range: {
+    first: number; last: number; high: number; low: number;
+    first_ts: string; last_ts: string; count: number;
+  } | null;
+  prev_close: { date: string; close: number } | null;
+  history: { date: string; close: number }[];
+};
+
+export type Position = {
+  instrument_id: string;
+  display_name: string;
+  kind: string | null;
+  currency: string | null;
+  shares: number;
+  cost_basis: number;
+  last_price: number | null;
+  last_ts: string | null;
+  prev_close: number | null;
+  day_change_pct: number | null;
+  market_value: number | null;
+  market_value_cad: number | null;
+  cost_total: number;
+  pl_native: number | null;
+  pl_pct: number | null;
+  fx_to_cad: number | null;
+};
+
+export type PortfolioData = {
+  positions: Position[];
+  totals: {
+    market_value_cad: number | null;
+    cost_cad: number | null;
+    pl_cad: number | null;
+    pl_pct: number | null;
+  };
+};
+
 export type DashboardData = {
   generated_at: string;
   series: SeriesPoint[];
   latest: Snapshot;
   windows: WindowStat[];
+  instruments?: InstrumentBlock[];
+  portfolio?: PortfolioData;
 };
 
 export type Verdict = {

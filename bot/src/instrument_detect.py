@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 
-from sources import coingecko, stooq
+from sources import coingecko, stooq, yahoo_search
 
 
 log = logging.getLogger("instrument_detect")
@@ -38,6 +38,19 @@ def _try_stooq(symbol: str) -> dict | None:
     return q if q else None
 
 
+def _candidate(source: str, symbol: str, kind: str, currency: str | None,
+               display: str, exchange: str | None = None) -> dict:
+    return {
+        "source": source,
+        "symbol": symbol,
+        "kind": kind,
+        "currency": currency,
+        "display_name": display,
+        "exchange": exchange,
+        "id": f"{source}:{symbol}",
+    }
+
+
 def _coingecko_strong_match(query: str) -> dict | None:
     """Return a CoinGecko hit only if the query exactly matches the top
     result's id, ticker, or name (case-insensitive). This avoids hijacking
@@ -52,52 +65,80 @@ def _coingecko_strong_match(query: str) -> dict | None:
     return None
 
 
-def detect(query: str) -> dict | None:
-    """Return {source, symbol, kind, currency, display_name} or None."""
+def detect_candidates(query: str, max_results: int = 5) -> list[dict]:
+    """Return ranked candidate instruments matching `query`.
+
+    Order: direct symbol probes first (cheapest, most confident), then
+    name-resolution via Yahoo search translated to Stooq, then CoinGecko
+    fuzzy hits. Caller dedupes by `id`."""
     q = (query or "").strip()
     if not q:
-        return None
+        return []
     qlower = q.lower()
+    results: list[dict] = []
+    seen: set[str] = set()
 
-    # 1. Indices: ^something -> Stooq
-    if qlower.startswith("^"):
-        if _try_stooq(qlower):
-            return {"source": "stooq", "symbol": qlower, "kind": "index",
-                    "currency": "USD", "display_name": q.upper()}
+    def add(cand: dict | None) -> None:
+        if cand is None:
+            return
+        if cand["id"] in seen:
+            return
+        seen.add(cand["id"])
+        results.append(cand)
 
-    # 2. Explicit exchange suffix -> Stooq
+    # 1. ^index -> Stooq
+    if qlower.startswith("^") and _try_stooq(qlower):
+        add(_candidate("stooq", qlower, "index", "USD", q.upper(), "index"))
+
+    # 2. Explicit exchange suffix
     for suf, ccy in _SUFFIX_TO_CURRENCY.items():
-        if qlower.endswith(suf):
-            if _try_stooq(qlower):
-                return {"source": "stooq", "symbol": qlower, "kind": "stock",
-                        "currency": ccy, "display_name": q.upper()}
+        if qlower.endswith(suf) and _try_stooq(qlower):
+            add(_candidate("stooq", qlower, "stock", ccy, q.upper(),
+                           suf.lstrip(".").upper()))
 
-    # 3. Bare tickers/names: check crypto first via a strong match.
-    #    Crypto tickers (BTC, ETH, SOL) collide with US stock symbols in
-    #    Stooq's namespace, and the user almost always means the crypto.
-    #    We trust CoinGecko's search hit without a follow-up fetch — calling
-    #    /price here too eats double our 30 req/min free tier budget.
+    # 3. Crypto strong match: bare query whose top CoinGecko hit's id/symbol/name
+    #    matches exactly. Cheap (only one API call) and avoids hijacking stock
+    #    tickers like AAPL.
     if "." not in qlower and not qlower.startswith("^"):
         hit = _coingecko_strong_match(q)
         if hit and hit.get("id"):
-            return {"source": "coingecko", "symbol": hit["id"], "kind": "crypto",
-                    "currency": "USD",
-                    "display_name": hit.get("name") or q.title()}
+            add(_candidate("coingecko", hit["id"], "crypto", "USD",
+                           hit.get("name") or q.title(), "crypto"))
 
-    # 4. Bare ticker -> try Stooq as US stock.
+    # 4. Bare ticker -> Stooq .us
     if qlower.replace("-", "").replace(".", "").isalnum() and len(qlower) <= 6:
         candidate = qlower if "." in qlower else f"{qlower}.us"
         if _try_stooq(candidate):
-            return {"source": "stooq", "symbol": candidate, "kind": "stock",
-                    "currency": "USD", "display_name": q.upper()}
+            add(_candidate("stooq", candidate, "stock", "USD",
+                           q.upper(), "US"))
 
-    # 5. Last resort: any CoinGecko hit (fuzzy), then Stooq verbatim.
-    hit = coingecko.search(q)
-    if hit and hit.get("id"):
-        return {"source": "coingecko", "symbol": hit["id"], "kind": "crypto",
-                "currency": "USD", "display_name": hit.get("name") or q.title()}
-    if _try_stooq(qlower):
-        return {"source": "stooq", "symbol": qlower, "kind": "stock",
-                "currency": None, "display_name": q.upper()}
+    # 5. Yahoo search → translate each hit to Stooq when supported.
+    for hit in yahoo_search.search(q, max_results=max_results):
+        if hit.get("quote_type") == "CRYPTOCURRENCY":
+            continue
+        mapping = yahoo_search.map_to_stooq(hit["symbol"])
+        if not mapping:
+            continue
+        stooq_sym, ccy = mapping
+        if _try_stooq(stooq_sym):
+            add(_candidate("stooq", stooq_sym, "stock", ccy,
+                           hit.get("name") or hit["symbol"],
+                           hit.get("exch_disp") or hit.get("exchange")))
+        if len(results) >= max_results:
+            break
 
-    return None
+    # 6. CoinGecko fuzzy hits (any match) for crypto-by-name fallback.
+    if len(results) < max_results:
+        h = coingecko.search(q)
+        if h and h.get("id"):
+            add(_candidate("coingecko", h["id"], "crypto", "USD",
+                           h.get("name") or q.title(), "crypto"))
+
+    return results[:max_results]
+
+
+def detect(query: str) -> dict | None:
+    """Backwards-compatible single-result wrapper. Returns the top candidate
+    or None — used when the caller can't show a picker (e.g. CLI)."""
+    cands = detect_candidates(query, max_results=1)
+    return cands[0] if cands else None

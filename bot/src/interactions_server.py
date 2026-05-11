@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,10 +34,20 @@ log = logging.getLogger("interactions")
 # Interaction types (https://discord.com/developers/docs/interactions/receiving-and-responding)
 PING = 1
 APPLICATION_COMMAND = 2
+MESSAGE_COMPONENT = 3
 
 # Response types
 PONG = 1
 CHANNEL_MESSAGE_WITH_SOURCE = 4
+UPDATE_MESSAGE = 7
+
+# Component types
+ACTION_ROW = 1
+BUTTON = 2
+STRING_SELECT = 3
+
+# Message flags
+EPHEMERAL = 64
 
 # Option types
 SUB_COMMAND = 1
@@ -125,58 +136,155 @@ def _argv_for(command: str, sub: str | None, opts: dict) -> list[str] | None:
     return None
 
 
-def _handle_track(opts: dict) -> dict:
-    query = (opts.get("symbol") or "").strip()
-    if not query:
-        return {"content": "⚠️ symbol is required."}
-    detected = instrument_detect.detect(query)
-    if not detected:
-        return {"content": (
-            f"⚠️ couldn't find `{query}` on any source. "
-            f"Try a different symbol or use `/instrument add` with explicit source."
-        )}
-    iid = f"{detected['source']}:{detected['symbol']}"
-    display = (opts.get("name") or detected["display_name"]).strip()
-    argv = ["instrument", "add", iid, detected["kind"], detected["source"],
-            detected["symbol"], display]
-    if detected.get("currency"):
-        argv += ["--currency", detected["currency"]]
+def _finalize_track(cand: dict, name_override: str | None,
+                    shares: float | None, cost: float | None) -> str:
+    """Run manage.py to register the chosen instrument + optional holding.
+    Returns the human-readable response content."""
+    iid = cand["id"]
+    display = (name_override or cand["display_name"]).strip()
+    argv = ["instrument", "add", iid, cand["kind"], cand["source"],
+            cand["symbol"], display]
+    if cand.get("currency"):
+        argv += ["--currency", cand["currency"]]
     code, msg = manage.run(argv)
     if code != 0:
-        return {"content": f"⚠️ {msg}"}
-
+        return f"⚠️ {msg}"
     lines = [
         f"✅ Tracking **{display}** (`{iid}`)",
-        f"source: `{detected['source']}` · symbol: `{detected['symbol']}` · "
-        f"currency: `{detected.get('currency') or '?'}` · kind: `{detected['kind']}`",
+        f"source: `{cand['source']}` · symbol: `{cand['symbol']}` · "
+        f"currency: `{cand.get('currency') or '?'}` · kind: `{cand['kind']}`",
     ]
-    shares = opts.get("shares")
-    cost = opts.get("cost")
     if shares is not None and cost is not None:
-        h_argv = ["holding", "set", iid,
-                  "--shares", str(shares), "--cost", str(cost)]
-        h_code, h_msg = manage.run(h_argv)
-        if h_code == 0:
-            lines.append(
-                f"Holding set: {shares} @ {cost} {detected.get('currency') or ''}"
-            )
-        else:
-            lines.append(f"⚠️ holding not set: {h_msg}")
+        h_code, h_msg = manage.run(
+            ["holding", "set", iid, "--shares", str(shares), "--cost", str(cost)]
+        )
+        lines.append(
+            f"Holding set: {shares} @ {cost} {cand.get('currency') or ''}"
+            if h_code == 0 else f"⚠️ holding not set: {h_msg}"
+        )
     elif shares is not None or cost is not None:
         lines.append("(provide both `shares` and `cost` to record a holding)")
-    return {"content": "\n".join(lines)}
+    return "\n".join(lines)
+
+
+def _render_picker(query: str, candidates: list[dict], token: str) -> dict:
+    options = []
+    for i, c in enumerate(candidates[:25]):
+        sym = f"{c['source']}:{c['symbol']}"
+        label = (c.get("display_name") or sym)[:90]
+        desc_bits = [c.get("exchange") or c.get("kind") or "",
+                     c.get("currency") or ""]
+        desc = " · ".join(b for b in desc_bits if b)[:90]
+        options.append({"label": label, "value": str(i),
+                        "description": desc[:90] or None,
+                        # Strip None description (Discord rejects it).
+                        })
+    # Discord disallows description=None; remove the key when blank.
+    for o in options:
+        if o.get("description") is None:
+            del o["description"]
+    return {
+        "content": f"Multiple matches for `{query}`. Pick which one to track:",
+        "flags": EPHEMERAL,
+        "components": [{
+            "type": ACTION_ROW,
+            "components": [{
+                "type": STRING_SELECT,
+                "custom_id": f"track_pick:{token}",
+                "placeholder": "Choose an instrument…",
+                "options": options,
+            }],
+        }],
+    }
+
+
+def _handle_track(opts: dict, user_id: str) -> dict:
+    query = (opts.get("symbol") or "").strip()
+    if not query:
+        return {"content": "⚠️ symbol is required.", "flags": EPHEMERAL}
+    candidates = instrument_detect.detect_candidates(query, max_results=20)
+    if not candidates:
+        return {"content": (
+            f"⚠️ couldn't find `{query}` on any source. Try a more specific "
+            f"symbol (e.g. include the exchange like `3750.HK`) or "
+            f"`/instrument add` with explicit source."
+        ), "flags": EPHEMERAL}
+
+    name_override = (opts.get("name") or "").strip() or None
+    shares = opts.get("shares")
+    cost = opts.get("cost")
+
+    if len(candidates) == 1:
+        msg = _finalize_track(candidates[0], name_override, shares, cost)
+        return {"content": msg}
+
+    # Multiple matches → show picker. Persist the candidates + extras so the
+    # component callback can finalize without re-detecting.
+    token = secrets.token_hex(8)
+    conn = snapshot_store.connect(snapshot_store.default_db_path())
+    snapshot_store.pending_choices_put(conn, token, user_id, {
+        "candidates": candidates,
+        "name_override": name_override,
+        "shares": shares,
+        "cost": cost,
+    })
+    return _render_picker(query, candidates, token)
+
+
+def _handle_component(payload: dict) -> dict:
+    data = payload.get("data") or {}
+    custom_id = data.get("custom_id") or ""
+    user = (payload.get("member") or {}).get("user") or payload.get("user") or {}
+    user_id = user.get("id") or ""
+
+    if custom_id.startswith("track_pick:"):
+        token = custom_id.split(":", 1)[1]
+        conn = snapshot_store.connect(snapshot_store.default_db_path())
+        pending = snapshot_store.pending_choices_get(conn, token)
+        if not pending:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ That picker expired. Run `/track` again.",
+                             "components": []}}
+        if pending["user_id"] and pending["user_id"] != user_id:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ Only the user who ran the command can pick.",
+                             "components": []}}
+        values = data.get("values") or []
+        if not values:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ No selection.", "components": []}}
+        try:
+            idx = int(values[0])
+            cand = pending["payload"]["candidates"][idx]
+        except (ValueError, IndexError, KeyError):
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ Invalid choice.", "components": []}}
+        msg = _finalize_track(
+            cand,
+            pending["payload"].get("name_override"),
+            pending["payload"].get("shares"),
+            pending["payload"].get("cost"),
+        )
+        snapshot_store.pending_choices_delete(conn, token)
+        return {"type": UPDATE_MESSAGE, "data": {"content": msg, "components": []}}
+
+    return {"type": UPDATE_MESSAGE,
+            "data": {"content": f"⚠️ Unknown component: {custom_id}",
+                     "components": []}}
 
 
 def _handle_command(payload: dict) -> dict:
     data = payload.get("data") or {}
     name = data.get("name")
     sub, opts = _flatten_options(data.get("options") or [])
+    user = (payload.get("member") or {}).get("user") or payload.get("user") or {}
+    user_id = user.get("id") or ""
     if name == "ping":
         return {"content": "pong 🟢"}
     if name == "help":
-        return {"content": HELP_TEXT, "flags": 64}  # ephemeral
+        return {"content": HELP_TEXT, "flags": EPHEMERAL}
     if name == "track":
-        return _handle_track(opts)
+        return _handle_track(opts, user_id)
     argv = _argv_for(name, sub, opts)
     if not argv:
         return {"content": f"⚠️ couldn't parse `/{name} {sub or ''}`."}
@@ -233,8 +341,18 @@ class Handler(BaseHTTPRequestHandler):
                 msg = _handle_command(payload)
             except Exception as exc:
                 log.exception("command failed")
-                msg = {"content": f"⚠️ internal error: {exc}", "flags": 64}
+                msg = {"content": f"⚠️ internal error: {exc}", "flags": EPHEMERAL}
             self._json({"type": CHANNEL_MESSAGE_WITH_SOURCE, "data": msg})
+            return
+        if itype == MESSAGE_COMPONENT:
+            try:
+                response = _handle_component(payload)
+            except Exception as exc:
+                log.exception("component failed")
+                response = {"type": UPDATE_MESSAGE,
+                            "data": {"content": f"⚠️ internal error: {exc}",
+                                     "components": []}}
+            self._json(response)
             return
         self._json({"type": CHANNEL_MESSAGE_WITH_SOURCE,
                     "data": {"content": f"unsupported interaction type {itype}"}})

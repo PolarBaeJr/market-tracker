@@ -11,7 +11,7 @@ so existing callers see the same keys whether data came from JSON or SQLite.
 import json
 import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator  # noqa: F401  used by iter_legacy_json
 
@@ -101,7 +101,48 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+
+-- Ephemeral state for interactive flows (e.g. multi-candidate /track picker).
+-- Rows older than ~1 hour are pruned in pending_choices_get().
+CREATE TABLE IF NOT EXISTS pending_choices (
+  token TEXT PRIMARY KEY,
+  user_id TEXT,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 """
+
+
+def pending_choices_put(conn: sqlite3.Connection, token: str,
+                         user_id: str, payload: dict) -> None:
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO pending_choices "
+            "(token, user_id, payload, created_at) VALUES (?, ?, ?, ?)",
+            (token, user_id, json.dumps(payload),
+             datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def pending_choices_get(conn: sqlite3.Connection, token: str) -> dict | None:
+    # Prune anything older than an hour, then look up.
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    with conn:
+        conn.execute("DELETE FROM pending_choices WHERE created_at < ?", (cutoff,))
+    row = conn.execute(
+        "SELECT user_id, payload FROM pending_choices WHERE token=?", (token,)
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        return {"user_id": row["user_id"], "payload": json.loads(row["payload"])}
+    except Exception:
+        return None
+
+
+def pending_choices_delete(conn: sqlite3.Connection, token: str) -> None:
+    with conn:
+        conn.execute("DELETE FROM pending_choices WHERE token=?", (token,))
 
 
 def get_setting(conn: sqlite3.Connection, key: str) -> str | None:

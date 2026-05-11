@@ -24,6 +24,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+import alerts
+import digest as digest_mod
+import discord_helpers
 import instrument_detect
 import manage
 import snapshot_store
@@ -276,6 +279,24 @@ def _handle_component(payload: dict) -> dict:
                      "components": []}}
 
 
+def _handle_digest(opts: dict) -> dict:
+    conn = snapshot_store.connect(snapshot_store.default_db_path())
+    body = digest_mod.build_digest(conn)
+    if opts.get("preview"):
+        # Discord caps message content at 2000 chars; ephemeral preview only
+        # needs to fit in one message since we don't broadcast it.
+        return {"content": body[:1990], "flags": EPHEMERAL}
+    bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    channels = discord_helpers.resolve_channels_from_env(conn)
+    if not bot_token or not channels:
+        return {"content": "⚠️ no Discord channel resolved — bot may not be in a guild.",
+                "flags": EPHEMERAL}
+    ok = alerts.broadcast(channels, bot_token, body)
+    return {"content": ("✅ Digest posted to default channel."
+                        if ok else "⚠️ posting failed; check logs."),
+            "flags": EPHEMERAL}
+
+
 def _handle_command(payload: dict) -> dict:
     data = payload.get("data") or {}
     name = data.get("name")
@@ -286,6 +307,8 @@ def _handle_command(payload: dict) -> dict:
         return {"content": "pong 🟢"}
     if name == "help":
         return {"content": HELP_TEXT, "flags": EPHEMERAL}
+    if name == "digest":
+        return _handle_digest(opts)
     if name == "track":
         return _handle_track(opts, user_id)
     argv = _argv_for(name, sub, opts)
@@ -298,6 +321,7 @@ def _handle_command(payload: dict) -> dict:
 
 HELP_TEXT = (
     "**Slash commands**\n"
+    "`/digest [preview:]` — run the market-close digest now\n"
     "`/track symbol:<AAPL|bitcoin|5.HK|…> [name:] [shares:] [cost:]` — easiest way to add something\n"
     "`/holding set instrument:<id> shares:<n> cost:<n>` — add or update a position\n"
     "`/holding remove instrument:<id>` — drop a position\n"

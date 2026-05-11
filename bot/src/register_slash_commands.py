@@ -39,6 +39,15 @@ COMMANDS = [
         "type": 1,
     },
     {
+        "name": "digest",
+        "description": "Run the market-close digest now.",
+        "type": 1,
+        "options": [
+            {"name": "preview", "description": "Show only to you (don't post publicly)",
+             "type": BOOLEAN, "required": False},
+        ],
+    },
+    {
         "name": "track",
         "description": "Add an instrument by symbol — bot picks the source.",
         "type": 1,

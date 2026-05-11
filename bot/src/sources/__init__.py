@@ -9,12 +9,13 @@ optional:
   currency (overrides instrument default if present)
 """
 
-from . import stooq, coingecko
+from . import coingecko, stooq, twelvedata
 
 
 REGISTRY = {
     "stooq": stooq,
     "coingecko": coingecko,
+    "twelvedata": twelvedata,
 }
 
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 
-from sources import coingecko, stooq, yahoo_search
+from sources import coingecko, stooq, twelvedata, yahoo_search
 
 
 log = logging.getLogger("instrument_detect")
@@ -112,20 +112,37 @@ def detect_candidates(query: str, max_results: int = 5) -> list[dict]:
             add(_candidate("stooq", candidate, "stock", "USD",
                            q.upper(), "US"))
 
-    # 5. Yahoo search → translate each hit to Stooq when supported.
-    for hit in yahoo_search.search(q, max_results=max_results):
+    # 5. Yahoo search → translate each hit to Stooq when supported, with a
+    #    Twelve Data fallback for exchanges Stooq's free feed misses.
+    yahoo_hits = yahoo_search.search(q, max_results=max_results)
+    for hit in yahoo_hits:
         if hit.get("quote_type") == "CRYPTOCURRENCY":
             continue
         mapping = yahoo_search.map_to_stooq(hit["symbol"])
-        if not mapping:
-            continue
-        stooq_sym, ccy = mapping
-        if _try_stooq(stooq_sym):
-            add(_candidate("stooq", stooq_sym, "stock", ccy,
-                           hit.get("name") or hit["symbol"],
-                           hit.get("exch_disp") or hit.get("exchange")))
+        if mapping:
+            stooq_sym, ccy = mapping
+            if _try_stooq(stooq_sym):
+                add(_candidate("stooq", stooq_sym, "stock", ccy,
+                               hit.get("name") or hit["symbol"],
+                               hit.get("exch_disp") or hit.get("exchange")))
         if len(results) >= max_results:
             break
+
+    # 6. Twelve Data — covers TSX, Shenzhen, KRX, SGX, ASX, etc. that
+    #    Stooq's free feed leaves out. Also acts as a fresher data source
+    #    for everything else if the user opted in.
+    if twelvedata.configured() and len(results) < max_results:
+        td_hits = twelvedata.search(q, max_results=max_results)
+        for hit in td_hits:
+            sym = hit["symbol"]
+            kind_map = {"Common Stock": "stock", "ETF": "etf",
+                        "Index": "index", "Bond": "bond"}
+            inst_kind = kind_map.get(hit.get("type") or "", "stock")
+            exch = hit.get("exchange") or ""
+            add(_candidate("twelvedata", sym, inst_kind, hit.get("currency"),
+                           hit.get("name") or sym, exch))
+            if len(results) >= max_results:
+                break
 
     # 6. CoinGecko fuzzy hits (any match) for crypto-by-name fallback.
     if len(results) < max_results:

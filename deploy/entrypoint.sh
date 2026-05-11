@@ -5,6 +5,7 @@ set -euo pipefail
 # can source them at the top of each run.
 {
   echo "export FRED_API_KEY=${FRED_API_KEY:-}"
+  echo "export TWELVEDATA_API_KEY=${TWELVEDATA_API_KEY:-}"
   echo "export TZ=${TZ:-UTC}"
   echo "export DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}"
   echo "export DISCORD_CHANNEL_ID=${DISCORD_CHANNEL_ID:-}"

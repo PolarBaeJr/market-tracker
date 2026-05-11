@@ -713,83 +713,67 @@ def _markers_for_entity(conn, today_date, scope_prefix: str | None,
 
 
 def _build_snapshots(conn, today_date) -> list[dict]:
-    """One snapshot per entity that fired any alert today. Each snapshot
-    captures the *current* state plus markers for what triggered, so the
-    rendered embed is actionable for real-time decisions."""
-    rows = conn.execute(
-        "SELECT DISTINCT scope FROM alerts_state WHERE ymd LIKE ?",
-        (today_date.isoformat() + "%",),
-    ).fetchall()
-
-    entities: set[tuple] = set()
-    for r in rows:
-        scope = r["scope"]
-        if scope.startswith("hkd_cad_"):
-            entities.add(("hkd_cad",))
-        elif scope.startswith("wise_effective"):
-            entities.add(("wise",))
-        elif scope.startswith("inst:"):
-            parts = scope.split(":")
-            iid = ":".join(parts[1:-1])
-            entities.add(("inst", iid))
-
+    """One snapshot per tracked entity (not just ones that fired today)
+    so the live message is a continuous market dashboard. Markers are
+    only populated for entities that actually triggered an alert today;
+    everything else shows the current state with an empty Triggered row.
+    """
     snaps: list[dict] = []
-    for ent in entities:
-        snap = None
-        if ent[0] == "hkd_cad":
-            today_snap = snapshot_store.load_today_snapshot(conn, today_date)
-            if today_snap:
-                cur = (today_snap.get("rates") or {}).get("HKD/CAD")
-                prev = snapshot_store.previous_snapshot(conn, today_date)
-                prev_v = ((prev or {}).get("rates") or {}).get("HKD/CAD") if prev else None
-                snap = {
-                    "category": "HKD/CAD", "name": "HKD/CAD",
-                    "current": cur, "peak": cur, "trough": cur,
-                    "prev_close": prev_v, "currency": None,
-                    "markers": _markers_for_entity(conn, today_date, "hkd_cad_"),
-                }
-        elif ent[0] == "wise":
-            today_snap = snapshot_store.load_today_snapshot(conn, today_date)
-            if today_snap:
-                wise = today_snap.get("wise") or {}
-                cur = wise.get("effective_rate")
-                ticks = today_snap.get("wise_ticks") or []
-                rates = [t.get("effective_rate") for t in ticks
-                         if t.get("effective_rate") is not None]
-                if isinstance(cur, (int, float)):
-                    rates.append(cur)
-                peak = max(rates) if rates else cur
-                trough = min(rates) if rates else cur
-                yest = _last_prior_wise_effective(conn, today_date)
-                snap = {
-                    "category": "Wise", "name": "Wise effective",
-                    "current": cur, "peak": peak, "trough": trough,
-                    "prev_close": yest, "currency": None,
-                    "markers": _markers_for_entity(conn, today_date, "wise_effective"),
-                }
-        elif ent[0] == "inst":
-            inst = snapshot_store.get_instrument(conn, ent[1])
-            if not inst:
-                continue
-            latest = snapshot_store.latest_price(conn, ent[1])
-            if not latest:
-                continue
-            rng = snapshot_store.today_range(conn, ent[1], today_date)
-            prev = snapshot_store.previous_close(conn, ent[1], today_date)
-            peak = (rng or {}).get("high") or latest["price"]
-            trough = (rng or {}).get("low") or latest["price"]
-            snap = {
-                "category": _category_for_kind(inst.get("kind") or "stock"),
-                "name": inst.get("display_name") or ent[1],
-                "current": latest["price"],
-                "peak": peak, "trough": trough,
-                "prev_close": (prev or {}).get("close"),
-                "currency": inst.get("currency"),
-                "markers": _markers_for_entity(
-                    conn, today_date, f"inst:{ent[1]}:"),
-            }
-        if snap:
-            snaps.append(snap)
+    today_snap = snapshot_store.load_today_snapshot(conn, today_date)
+
+    # HKD/CAD daily — only meaningful if we have today's snapshot.
+    if today_snap:
+        cur = (today_snap.get("rates") or {}).get("HKD/CAD")
+        if cur is not None:
+            prev = snapshot_store.previous_snapshot(conn, today_date)
+            prev_v = ((prev or {}).get("rates") or {}).get("HKD/CAD") if prev else None
+            snaps.append({
+                "category": "HKD/CAD", "name": "HKD/CAD",
+                "current": cur, "peak": cur, "trough": cur,
+                "prev_close": prev_v, "currency": None,
+                "markers": _markers_for_entity(conn, today_date, "hkd_cad_"),
+            })
+
+    # Wise effective — only when we've captured at least one quote today.
+    if today_snap:
+        wise = today_snap.get("wise") or {}
+        cur = wise.get("effective_rate")
+        if cur is not None:
+            ticks = today_snap.get("wise_ticks") or []
+            rates = [t.get("effective_rate") for t in ticks
+                     if t.get("effective_rate") is not None]
+            if isinstance(cur, (int, float)):
+                rates.append(cur)
+            peak = max(rates) if rates else cur
+            trough = min(rates) if rates else cur
+            yest = _last_prior_wise_effective(conn, today_date)
+            snaps.append({
+                "category": "Wise", "name": "Wise effective",
+                "current": cur, "peak": peak, "trough": trough,
+                "prev_close": yest, "currency": None,
+                "markers": _markers_for_entity(conn, today_date, "wise_effective"),
+            })
+
+    # Every enabled instrument that has at least one price tick.
+    for inst in snapshot_store.list_instruments(conn, enabled_only=True):
+        iid = inst["id"]
+        latest = snapshot_store.latest_price(conn, iid)
+        if not latest:
+            continue
+        rng = snapshot_store.today_range(conn, iid, today_date)
+        prev = snapshot_store.previous_close(conn, iid, today_date)
+        peak = (rng or {}).get("high") or latest["price"]
+        trough = (rng or {}).get("low") or latest["price"]
+        snaps.append({
+            "category": _category_for_kind(inst.get("kind") or "stock"),
+            "name": inst.get("display_name") or iid,
+            "current": latest["price"],
+            "peak": peak, "trough": trough,
+            "prev_close": (prev or {}).get("close"),
+            "currency": inst.get("currency"),
+            "markers": _markers_for_entity(
+                conn, today_date, f"inst:{iid}:"),
+        })
     return snaps
 
 

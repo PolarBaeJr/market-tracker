@@ -178,9 +178,83 @@ def build_digest(conn: sqlite3.Connection, today_date: date | None = None) -> st
     return "".join(parts)
 
 
+def build_digest_pages(conn: sqlite3.Connection,
+                       today_date: date | None = None) -> list[dict]:
+    """Return a list of Discord embed dicts — one per page. Each embed
+    holds a subset of category fields so we never exceed Discord's 6000-
+    char-per-embed cap or the 25-fields-per-embed cap."""
+    today_date = today_date or date.today()
+    from datetime import datetime, timezone
+
+    # Collect every section as (heading, body_text) so we can pack into
+    # embed fields, irrespective of which formatter produced it.
+    sections: list[tuple[str, str]] = []
+    for name, fn in _REGISTRY:
+        try:
+            lines = fn(conn, today_date)
+        except Exception as exc:
+            log.exception("digest section %s failed", name)
+            lines = [f"(failed: {exc})"]
+        sections.append((name, "\n".join(lines)))
+
+    for title, lines in _instrument_lines(conn, today_date):
+        sections.append((title, "\n".join(lines)))
+
+    portfolio_lines = _portfolio_section(conn, today_date)
+    if portfolio_lines:
+        sections.append(("Portfolio", "\n".join(portfolio_lines)))
+
+    # Pack sections into pages. Embed limits: 25 fields, ~6000 chars total,
+    # 1024 chars per field value. We keep each page small for readability.
+    MAX_FIELDS_PER_PAGE = 8
+    MAX_CHARS_PER_PAGE = 5000
+    pages: list[list[dict]] = []
+    current: list[dict] = []
+    current_chars = 0
+    for heading, body in sections:
+        value = f"```\n{body}\n```"
+        if len(value) > 1024:
+            value = value[:1018] + "\n...```"
+        field = {"name": heading[:256] or "—", "value": value, "inline": False}
+        chars = len(field["name"]) + len(field["value"])
+        if (len(current) >= MAX_FIELDS_PER_PAGE
+                or current_chars + chars > MAX_CHARS_PER_PAGE):
+            pages.append(current)
+            current = []
+            current_chars = 0
+        current.append(field)
+        current_chars += chars
+    if current:
+        pages.append(current)
+    if not pages:
+        pages = [[]]
+
+    total = len(pages)
+    iso_now = datetime.now(timezone.utc).isoformat()
+    embeds: list[dict] = []
+    for i, fields in enumerate(pages):
+        embed = {
+            "title": f"📊 Market close — {today_date.strftime('%a %b %d, %Y')}",
+            "color": 0x5865F2,  # Discord blurple
+            "fields": fields,
+            "footer": {
+                "text": (f"Page {i + 1} of {total}" if total > 1
+                         else "Market Tracker"),
+            },
+            "timestamp": iso_now,
+        }
+        embeds.append(embed)
+    return embeds
+
+
 def post_digest(conn: sqlite3.Connection, bot_token: str, channels) -> bool:
-    """Post the digest to every channel. Returns True if any delivery succeeded."""
-    return alerts.broadcast(channels, bot_token, build_digest(conn))
+    """Post the embed digest to every channel; one message per page."""
+    pages = build_digest_pages(conn)
+    any_ok = False
+    for embed in pages:
+        if alerts.broadcast_embed(channels, bot_token, embed):
+            any_ok = True
+    return any_ok
 
 
 def main(argv: list[str] | None = None) -> int:

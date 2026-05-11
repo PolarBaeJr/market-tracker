@@ -156,6 +156,19 @@ def broadcast(channels, bot_token: str, content: str) -> bool:
     return any_ok
 
 
+def post_embed(channel_id: str, bot_token: str, embed: dict) -> bool:
+    return _api("POST", f"/channels/{channel_id}/messages",
+                bot_token, {"embeds": [embed]}) is not None
+
+
+def broadcast_embed(channels, bot_token: str, embed: dict) -> bool:
+    any_ok = False
+    for ch in channels:
+        if post_embed(ch, bot_token, embed):
+            any_ok = True
+    return any_ok
+
+
 def broadcast_live(conn, channels, bot_token: str, content: str,
                    ymd: str) -> bool:
     """Edit today's alerts message in place per channel; create on first call.

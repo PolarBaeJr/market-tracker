@@ -250,6 +250,35 @@ def _handle_component(payload: dict) -> dict:
     user = (payload.get("member") or {}).get("user") or payload.get("user") or {}
     user_id = user.get("id") or ""
 
+    if custom_id.startswith("digest_page:"):
+        _, token, idx_str = custom_id.split(":", 2)
+        try:
+            idx = int(idx_str)
+        except ValueError:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ invalid page.", "components": []}}
+        conn = snapshot_store.connect(snapshot_store.default_db_path())
+        pending = snapshot_store.pending_choices_get(conn, token)
+        if not pending:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ This digest expired. Run `/digest preview:true` again.",
+                             "embeds": [], "components": []}}
+        if pending["user_id"] and pending["user_id"] != user_id:
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ Only the user who ran the command can page.",
+                             "embeds": [], "components": []}}
+        pages = pending["payload"].get("digest_pages") or []
+        if idx < 0 or idx >= len(pages):
+            return {"type": UPDATE_MESSAGE,
+                    "data": {"content": "⚠️ Out of range.",
+                             "embeds": [], "components": []}}
+        return {"type": UPDATE_MESSAGE,
+                "data": {"embeds": [pages[idx]],
+                         "components": _digest_page_components(token, idx, len(pages))}}
+
+    if custom_id.startswith("digest_noop:"):
+        return {"type": DEFERRED_UPDATE_MESSAGE}
+
     if custom_id.startswith("alerts_refresh:"):
         # Re-run the full alert pipeline so any new highs/lows since the
         # last tick are detected, then re-render the message with the
@@ -325,20 +354,49 @@ def _handle_component(payload: dict) -> dict:
                      "components": []}}
 
 
-def _handle_digest(opts: dict) -> dict:
+def _digest_page_components(token: str, idx: int, total: int) -> list[dict]:
+    return [{
+        "type": 1,  # ACTION_ROW
+        "components": [
+            {"type": 2, "style": 2, "label": "◀ Prev",
+             "custom_id": f"digest_page:{token}:{idx - 1}",
+             "disabled": idx <= 0},
+            {"type": 2, "style": 2, "label": f"Page {idx + 1} / {total}",
+             "custom_id": f"digest_noop:{token}", "disabled": True},
+            {"type": 2, "style": 2, "label": "Next ▶",
+             "custom_id": f"digest_page:{token}:{idx + 1}",
+             "disabled": idx >= total - 1},
+        ],
+    }]
+
+
+def _handle_digest(opts: dict, user_id: str) -> dict:
     conn = snapshot_store.connect(snapshot_store.default_db_path())
-    body = digest_mod.build_digest(conn)
+    embeds = digest_mod.build_digest_pages(conn)
+
     if opts.get("preview"):
-        # Discord caps message content at 2000 chars; ephemeral preview only
-        # needs to fit in one message since we don't broadcast it.
-        return {"content": body[:1990], "flags": EPHEMERAL}
+        if len(embeds) == 1:
+            return {"embeds": embeds, "flags": EPHEMERAL}
+        token = secrets.token_hex(8)
+        snapshot_store.pending_choices_put(conn, token, user_id, {
+            "digest_pages": embeds,
+        })
+        return {
+            "embeds": [embeds[0]],
+            "components": _digest_page_components(token, 0, len(embeds)),
+            "flags": EPHEMERAL,
+        }
+
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
     channels = discord_helpers.resolve_channels_from_env(conn)
     if not bot_token or not channels:
         return {"content": "⚠️ no Discord channel resolved — bot may not be in a guild.",
                 "flags": EPHEMERAL}
-    ok = alerts.broadcast(channels, bot_token, body)
-    return {"content": ("✅ Digest posted to default channel."
+    ok = False
+    for embed in embeds:
+        if alerts.broadcast_embed(channels, bot_token, embed):
+            ok = True
+    return {"content": (f"✅ Digest posted ({len(embeds)} page{'s' if len(embeds) > 1 else ''})."
                         if ok else "⚠️ posting failed; check logs."),
             "flags": EPHEMERAL}
 
@@ -354,7 +412,7 @@ def _handle_command(payload: dict) -> dict:
     if name == "help":
         return {"content": HELP_TEXT, "flags": EPHEMERAL}
     if name == "digest":
-        return _handle_digest(opts)
+        return _handle_digest(opts, user_id)
     if name == "track":
         return _handle_track(opts, user_id)
     argv = _argv_for(name, sub, opts)

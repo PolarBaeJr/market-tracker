@@ -504,15 +504,15 @@ def _run_tick(conn) -> int:
     log.info("Tick: oil=%s wise=%s ticks=%d", "ok" if oil else "miss", "ok" if wise else "miss", ticks_count)
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channel_id = discord_helpers.resolve_channel_from_env(conn)
-    if bot_token and channel_id:
+    channels = discord_helpers.resolve_channels_from_env(conn)
+    if bot_token and channels:
         rates_today = today.get("rates") or {}
         try:
             fired = alerts.check_and_alert(
                 conn, today_date,
                 rates_today.get("HKD/CAD"),
                 wise.get("effective_rate") if wise else None,
-                bot_token, channel_id,
+                bot_token, channels,
             )
             if fired:
                 log.info("Tick alerts fired: %s", fired)
@@ -601,14 +601,14 @@ def main(argv: list[str] | None = None) -> int:
         post_to_discord(discord_report, DISCORD_WEBHOOK)
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channel_id = discord_helpers.resolve_channel_from_env(conn)
-    if bot_token and channel_id:
+    channels = discord_helpers.resolve_channels_from_env(conn)
+    if bot_token and channels:
         try:
             fired = alerts.check_and_alert(
                 conn, today_date,
                 rates.get("HKD/CAD") if rates else None,
                 wise.get("effective_rate") if wise else None,
-                bot_token, channel_id,
+                bot_token, channels,
             )
             if fired:
                 log.info("Daily alerts fired: %s", fired)

@@ -1,9 +1,11 @@
-"""Shared Discord helpers: resolve the channel the bot should post in.
+"""Shared Discord helpers.
 
-If DISCORD_CHANNEL_ID is set, use it. Otherwise look up the bot's first
-guild, prefer the configured system channel, fall back to the lowest-
-positioned text channel the bot is in. Cache the result in the settings
-table so we don't re-resolve every tick.
+Resolve the channel(s) the bot should post in. The bot may be in multiple
+guilds; we cache one channel per guild and post to every cached entry. If
+DISCORD_CHANNEL_ID is set it overrides every guild and we post only there.
+
+For each new guild we discover, we pick the system channel if set,
+otherwise the lowest-positioned text or announcement channel.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ log = logging.getLogger("discord_helpers")
 GUILD_TEXT = 0
 GUILD_ANNOUNCEMENT = 5
 
+SETTING_KEY = "default_channels"
+
 
 def _api_get(path: str, token: str):
     url = f"https://discord.com/api/v10{path}"
@@ -38,20 +42,11 @@ def _api_get(path: str, token: str):
         return None
 
 
-def _pick_channel(token: str) -> str | None:
-    """Pick a sensible default channel from the bot's first guild."""
-    guilds = _api_get("/users/@me/guilds", token)
-    if not isinstance(guilds, list) or not guilds:
-        log.warning("bot is in no guilds; cannot pick default channel")
-        return None
-    guild = guilds[0]
-    gid = guild.get("id")
-    if not gid:
-        return None
-    g_info = _api_get(f"/guilds/{gid}", token)
+def _pick_for_guild(token: str, guild_id: str) -> str | None:
+    g_info = _api_get(f"/guilds/{guild_id}", token)
     if isinstance(g_info, dict) and g_info.get("system_channel_id"):
         return g_info["system_channel_id"]
-    channels = _api_get(f"/guilds/{gid}/channels", token)
+    channels = _api_get(f"/guilds/{guild_id}/channels", token)
     if not isinstance(channels, list):
         return None
     text = [c for c in channels
@@ -60,28 +55,62 @@ def _pick_channel(token: str) -> str | None:
     return text[0]["id"] if text else None
 
 
-def resolve_channel(conn: sqlite3.Connection, token: str,
-                    configured: str | None = None) -> str | None:
-    """Return the channel id alerts/digest should post to.
-    Order: explicit env value -> cached value -> first guild discovery."""
+def _read_cache(conn: sqlite3.Connection) -> dict[str, str]:
+    raw = snapshot_store.get_setting(conn, SETTING_KEY)
+    if not raw:
+        return {}
+    try:
+        d = json.loads(raw)
+        if isinstance(d, dict):
+            return {str(k): str(v) for k, v in d.items() if v}
+    except Exception:
+        pass
+    return {}
+
+
+def _write_cache(conn: sqlite3.Connection, cache: dict[str, str]) -> None:
+    with conn:
+        snapshot_store.set_setting(conn, SETTING_KEY, json.dumps(cache))
+
+
+def resolve_channels(conn: sqlite3.Connection, token: str,
+                     configured: str | None = None) -> list[str]:
+    """Return every channel id alerts/digest should post to.
+
+    If `configured` is set, it overrides everything (single-channel mode).
+    Otherwise: list the bot's guilds, pick a default channel per guild,
+    cache, and return all of them. Guilds the bot has left are dropped."""
     if configured:
-        return configured
-    cached = snapshot_store.get_setting(conn, "default_channel_id")
-    if cached:
-        return cached
+        return [configured]
     if not token:
-        return None
-    picked = _pick_channel(token)
-    if picked:
-        with conn:
-            snapshot_store.set_setting(conn, "default_channel_id", picked)
-        log.info("cached default channel %s", picked)
-    return picked
+        return []
+
+    cached = _read_cache(conn)
+    guilds = _api_get("/users/@me/guilds", token)
+    if not isinstance(guilds, list):
+        # Discord unreachable; trust the cache.
+        return list(cached.values())
+
+    resolved: dict[str, str] = {}
+    for g in guilds:
+        gid = g.get("id")
+        if not gid:
+            continue
+        existing = cached.get(gid)
+        if existing:
+            resolved[gid] = existing
+            continue
+        picked = _pick_for_guild(token, gid)
+        if picked:
+            resolved[gid] = picked
+            log.info("guild %s -> default channel %s", gid, picked)
+
+    if resolved != cached:
+        _write_cache(conn, resolved)
+    return list(resolved.values())
 
 
-def resolve_channel_from_env(conn: sqlite3.Connection) -> str | None:
-    """Convenience wrapper for callers that just want a channel id from
-    environment + DB cache, no extra args."""
+def resolve_channels_from_env(conn: sqlite3.Connection) -> list[str]:
     token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
     configured = os.environ.get("DISCORD_CHANNEL_ID", "").strip() or None
-    return resolve_channel(conn, token, configured)
+    return resolve_channels(conn, token, configured)

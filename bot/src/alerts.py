@@ -60,6 +60,16 @@ def post_bot_message(channel_id: str, bot_token: str, content: str) -> bool:
         return False
 
 
+def broadcast(channels, bot_token: str, content: str) -> bool:
+    """Post the same message to every channel. Returns True if at least one
+    delivery succeeded — used to decide whether to mark an alert as fired."""
+    any_ok = False
+    for ch in channels:
+        if post_bot_message(ch, bot_token, content):
+            any_ok = True
+    return any_ok
+
+
 def _scope_label(scope: str) -> str:
     if scope == "hkd_cad_alltime":
         return "all-time"
@@ -216,12 +226,13 @@ def _record(conn: sqlite3.Connection, ymd: str, kind: str, scope: str, value: fl
 def check_and_alert(conn: sqlite3.Connection, today_date: date,
                     today_hkd_cad: float | None,
                     today_wise_effective: float | None,
-                    bot_token: str, channel_id: str) -> list[str]:
-    """Detect new highs/lows; post to Discord; record state. Returns list of
-    sent alert keys for logging."""
+                    bot_token: str, channels) -> list[str]:
+    """Detect new highs/lows; broadcast to every channel; record state.
+    Returns list of sent alert keys for logging. `channels` is a list of
+    channel ids — each guild's default channel."""
     conn.executescript(ALERTS_SCHEMA)
 
-    if not bot_token or not channel_id:
+    if not bot_token or not channels:
         return []
 
     ymd = today_date.isoformat()
@@ -236,7 +247,7 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
             if _already_fired(conn, ymd, kind, scope):
                 continue
             content = _format_hkd_cad_message(kind, scope, value, prior)
-            ok = post_bot_message(channel_id, bot_token, content)
+            ok = broadcast(channels, bot_token, content)
             if ok:
                 _record(conn, ymd, kind, scope, value)
                 fired.append(f"{kind}:{scope}")
@@ -256,7 +267,7 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
             kind = "new_high"
             if not _already_fired(conn, hour_bucket, kind, scope):
                 content = _format_wise_message(kind, value, threshold_hi)
-                if post_bot_message(channel_id, bot_token, content):
+                if broadcast(channels, bot_token, content):
                     _record(conn, hour_bucket, kind, scope, value)
                     fired.append(f"{kind}:{scope}")
 
@@ -267,7 +278,7 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
             kind = "new_low"
             if not _already_fired(conn, hour_bucket, kind, scope):
                 content = _format_wise_message(kind, value, threshold_lo)
-                if post_bot_message(channel_id, bot_token, content):
+                if broadcast(channels, bot_token, content):
                     _record(conn, hour_bucket, kind, scope, value)
                     fired.append(f"{kind}:{scope}")
 
@@ -282,7 +293,7 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
                     f"⚠️ Wise rate retreating. Today's high was {today_high:.5f}; "
                     f"now {value:.5f} ({drop_pct:+.2f}%). Window may be closing."
                 )
-                if post_bot_message(channel_id, bot_token, content):
+                if broadcast(channels, bot_token, content):
                     _record(conn, ymd, "new_low", scope_r, value)
                     fired.append(f"new_low:{scope_r}")
 
@@ -297,7 +308,7 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
                     f"📉 Wise effective dipped below yesterday's. "
                     f"Yesterday: {yest:.5f}, now {value:.5f} ({drop_pct:+.2f}%)."
                 )
-                if post_bot_message(channel_id, bot_token, content):
+                if broadcast(channels, bot_token, content):
                     _record(conn, ymd, "new_low", scope_y, value)
                     fired.append(f"new_low:{scope_y}")
 

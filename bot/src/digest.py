@@ -178,8 +178,9 @@ def build_digest(conn: sqlite3.Connection, today_date: date | None = None) -> st
     return "".join(parts)
 
 
-def post_digest(conn: sqlite3.Connection, bot_token: str, channel_id: str) -> bool:
-    return alerts.post_bot_message(channel_id, bot_token, build_digest(conn))
+def post_digest(conn: sqlite3.Connection, bot_token: str, channels) -> bool:
+    """Post the digest to every channel. Returns True if any delivery succeeded."""
+    return alerts.broadcast(channels, bot_token, build_digest(conn))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -199,14 +200,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channel_id = discord_helpers.resolve_channel(
+    channels = discord_helpers.resolve_channels(
         conn, bot_token,
         os.environ.get("DISCORD_CHANNEL_ID", "").strip() or None,
     )
-    if not bot_token or not channel_id:
-        log.error("Bot token missing or no channel could be resolved.")
+    if not bot_token or not channels:
+        log.error("Bot token missing or no channels could be resolved.")
         return 1
-    ok = post_digest(conn, bot_token, channel_id)
+    ok = post_digest(conn, bot_token, channels)
     if not ok:
         log.error("Failed to post digest.")
         return 1

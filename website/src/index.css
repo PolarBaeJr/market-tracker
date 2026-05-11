@@ -333,11 +333,36 @@ main {
 
 /* Window range bars */
 
+.hero__windows-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-self: end;
+}
+
+.hero__windows-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--type-xs);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg-muted);
+}
+
+.hero__windows-header-note {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--fg-faint);
+  font-weight: 400;
+}
+
 .hero__windows {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  align-self: end;
 }
 
 .window-row {

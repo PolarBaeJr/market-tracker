@@ -59,7 +59,7 @@ export function pickVerdict(windows: WindowStat[]): Verdict | null {
   const win = bests[0];
   return {
     rank: "best",
-    label: "Best in " + labelFor(win.days),
+    label: "Best BoC in " + labelFor(win.days),
   };
 }
 

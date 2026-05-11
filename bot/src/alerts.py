@@ -157,6 +157,45 @@ def _wise_extremes(conn: sqlite3.Connection, today_date: date
     return row["hi"], row["lo"]
 
 
+# Wise retreat fires when current rate falls this fraction below today's high.
+WISE_RETREAT_PCT = 0.001  # 0.1%
+
+
+def _today_wise_high(conn: sqlite3.Connection, today_date: date) -> float | None:
+    row = conn.execute(
+        "SELECT wise_high_effective FROM snapshots WHERE date=?",
+        (today_date.isoformat(),),
+    ).fetchone()
+    if row is None:
+        return None
+    return row["wise_high_effective"]
+
+
+def _last_prior_wise_effective(conn: sqlite3.Connection, today_date: date) -> float | None:
+    row = conn.execute(
+        "SELECT wise_effective_rate FROM snapshots "
+        "WHERE date<? AND wise_effective_rate IS NOT NULL "
+        "ORDER BY date DESC LIMIT 1",
+        (today_date.isoformat(),),
+    ).fetchone()
+    if row is None:
+        return None
+    return row["wise_effective_rate"]
+
+
+def _fired_extreme(conn: sqlite3.Connection, kind: str, scope: str, agg: str) -> float | None:
+    """Look up the most extreme value we've ever fired for this kind/scope.
+    agg is 'MAX' for new_high alerts, 'MIN' for new_low — so the threshold
+    only advances in the alert's direction."""
+    if agg not in ("MAX", "MIN"):
+        raise ValueError(agg)
+    row = conn.execute(
+        f"SELECT {agg}(value) AS v FROM alerts_state WHERE kind=? AND scope=?",
+        (kind, scope),
+    ).fetchone()
+    return row["v"] if row else None
+
+
 def _already_fired(conn: sqlite3.Connection, ymd: str, kind: str, scope: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM alerts_state WHERE ymd=? AND kind=? AND scope=?",
@@ -206,19 +245,60 @@ def check_and_alert(conn: sqlite3.Connection, today_date: date,
         hi, lo = _wise_extremes(conn, today_date)
         scope = "wise_effective_alltime"
         value = float(today_wise_effective)
-        if hi is not None and value > hi:
+
+        # Threshold = highest of (historical max, highest value we've already
+        # pinged for). Without this we'd re-fire every hour for the same
+        # plateau because the hour bucket dedupe rolls over each hour.
+        prior_fired_hi = _fired_extreme(conn, "new_high", scope, "MAX")
+        hi_candidates = [v for v in (hi, prior_fired_hi) if v is not None]
+        threshold_hi = max(hi_candidates) if hi_candidates else None
+        if threshold_hi is not None and value > threshold_hi:
             kind = "new_high"
             if not _already_fired(conn, hour_bucket, kind, scope):
-                content = _format_wise_message(kind, value, hi)
+                content = _format_wise_message(kind, value, threshold_hi)
                 if post_bot_message(channel_id, bot_token, content):
                     _record(conn, hour_bucket, kind, scope, value)
                     fired.append(f"{kind}:{scope}")
-        if lo is not None and value < lo:
+
+        prior_fired_lo = _fired_extreme(conn, "new_low", scope, "MIN")
+        lo_candidates = [v for v in (lo, prior_fired_lo) if v is not None]
+        threshold_lo = min(lo_candidates) if lo_candidates else None
+        if threshold_lo is not None and value < threshold_lo:
             kind = "new_low"
             if not _already_fired(conn, hour_bucket, kind, scope):
-                content = _format_wise_message(kind, value, lo)
+                content = _format_wise_message(kind, value, threshold_lo)
                 if post_bot_message(channel_id, bot_token, content):
                     _record(conn, hour_bucket, kind, scope, value)
                     fired.append(f"{kind}:{scope}")
+
+        # Retreat: today's rate has fallen ≥ WISE_RETREAT_PCT below today's high.
+        # One fire per day so we get a single "you missed it" warning.
+        today_high = _today_wise_high(conn, today_date)
+        if today_high is not None and value < today_high * (1 - WISE_RETREAT_PCT):
+            scope_r = "wise_effective_retreat"
+            if not _already_fired(conn, ymd, "new_low", scope_r):
+                drop_pct = (value / today_high - 1) * 100
+                content = (
+                    f"⚠️ Wise rate retreating. Today's high was {today_high:.5f}; "
+                    f"now {value:.5f} ({drop_pct:+.2f}%). Window may be closing."
+                )
+                if post_bot_message(channel_id, bot_token, content):
+                    _record(conn, ymd, "new_low", scope_r, value)
+                    fired.append(f"new_low:{scope_r}")
+
+        # Below-yesterday: today's effective dipped under the last recorded
+        # prior-day effective rate. One fire per day.
+        yest = _last_prior_wise_effective(conn, today_date)
+        if yest is not None and value < yest:
+            scope_y = "wise_effective_below_yesterday"
+            if not _already_fired(conn, ymd, "new_low", scope_y):
+                drop_pct = (value / yest - 1) * 100
+                content = (
+                    f"📉 Wise effective dipped below yesterday's. "
+                    f"Yesterday: {yest:.5f}, now {value:.5f} ({drop_pct:+.2f}%)."
+                )
+                if post_bot_message(channel_id, bot_token, content):
+                    _record(conn, ymd, "new_low", scope_y, value)
+                    fired.append(f"new_low:{scope_y}")
 
     return fired

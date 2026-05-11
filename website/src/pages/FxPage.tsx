@@ -71,8 +71,14 @@ export function FxPage({ snapshot }: Props) {
           </div>
         </div>
 
-        <div className="hero__windows" role="list" style={{ marginTop: 28 }}>
-          {windows.map((w) => <WindowRow key={w.days} win={w} today={today} />)}
+        <div className="hero__windows-section" style={{ marginTop: 28 }}>
+          <div className="hero__windows-header">
+            <span>BoC daily HKD/CAD windows</span>
+            <span className="hero__windows-header-note">official rate, weekdays only</span>
+          </div>
+          <div className="hero__windows" role="list">
+            {windows.map((w) => <WindowRow key={w.days} win={w} today={today} />)}
+          </div>
         </div>
       </section>
 

@@ -1,3 +1,15 @@
+# --- Stage 1: build the website (Vite + TS + React) ----------------------
+# Runs on the runner's native arch (BUILDPLATFORM) for speed — output is
+# static JS/CSS/HTML so the bundle works on any target arch.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
+WORKDIR /web
+COPY package.json package-lock.json ./
+COPY website/package.json website/
+RUN npm ci
+COPY website/ website/
+RUN npm run build --workspace=website
+
+# --- Stage 2: runtime (nginx + python bot + cron, on TARGETPLATFORM) -----
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -10,7 +22,7 @@ WORKDIR /app
 COPY bot/ /app/bot/
 COPY bot/instruments.toml.example /app/bot/instruments.toml.example
 COPY website/build_data.py /app/website/build_data.py
-COPY website/dist/ /usr/share/nginx/html/
+COPY --from=web /web/website/dist/ /usr/share/nginx/html/
 
 RUN mkdir -p /usr/share/nginx/html/data \
  && mkdir -p /var/lib/fx_monitor/snapshots \

@@ -890,22 +890,26 @@ def _render_snapshots(snaps: list[dict], today_date,
     for s in snaps:
         by_cat.setdefault(s["category"], []).append(s)
 
-    fields: list[dict] = []
     # Discord caps embed field VALUE at 1024 chars. Build entity blocks
-    # one at a time and start a new "Stocks (2/2)" field whenever adding
-    # the next entity would overflow, so nothing gets silently truncated.
+    # one at a time and start a new chunk whenever adding the next entity
+    # would overflow, so nothing gets silently truncated.
     FIELD_VALUE_CAP = 1024
     FENCE = "```ansi\n"
     FENCE_CLOSE = "\n```"
     BUDGET = FIELD_VALUE_CAP - len(FENCE) - len(FENCE_CLOSE)
 
+    # Each entry is (category, chunk_index, total_chunks, field_dict).
+    # We carry the chunk index forward so the page-packing step can
+    # push the second chunk of "Stocks" onto its own page instead of
+    # stacking "Stocks · Page 1" and "Stocks · Page 2" next to each
+    # other inside one embed.
+    field_specs: list[tuple[str, int, int, dict]] = []
     for cat in CATEGORY_ORDER:
         items = by_cat.get(cat) or []
         if not items:
             continue
         items.sort(key=lambda s: s["name"])
         emoji = CATEGORY_EMOJI.get(cat, "")
-        # Pack entities into chunks that fit the per-field budget.
         chunks: list[list[str]] = [[]]
         chunks_len = [0]
         for s in items:
@@ -922,25 +926,35 @@ def _render_snapshots(snaps: list[dict], today_date,
             if not chunk:
                 continue
             label = (f"{emoji} {cat}" if len(chunks) == 1
-                     else f"{emoji} {cat} ({i + 1}/{len(chunks)})")
+                     else f"{emoji} {cat} · Page {i + 1}/{len(chunks)}")
             value = f"{FENCE}{(chr(10) + chr(10)).join(chunk)}{FENCE_CLOSE}"
-            fields.append({"name": label, "value": value, "inline": False})
+            field_specs.append((cat, i, len(chunks),
+                                {"name": label, "value": value, "inline": False}))
+    fields = [spec[3] for spec in field_specs]
 
     # Paginate fields if they don't fit in one embed's 25-field cap or
-    # 6000-char total cap.
+    # 6000-char total cap. Additionally, when a category had to be split
+    # across multiple chunks ("Stocks · Page 1/2", "…/2"), force a page
+    # break between them so the user can swap pages instead of seeing
+    # two near-identical Stocks blocks on one screen.
     MAX_FIELDS_PER_PAGE = 6
     pages: list[list[dict]] = []
     cur: list[dict] = []
     cur_chars = 0
-    for f in fields:
+    cur_cats: set[str] = set()
+    for cat, _idx, total_chunks, f in field_specs:
         chars = len(f["name"]) + len(f["value"])
-        if (len(cur) >= MAX_FIELDS_PER_PAGE or
+        force_break = total_chunks > 1 and cat in cur_cats
+        if (force_break or len(cur) >= MAX_FIELDS_PER_PAGE or
                 cur_chars + chars > 5500):
-            pages.append(cur)
+            if cur:
+                pages.append(cur)
             cur = []
             cur_chars = 0
+            cur_cats = set()
         cur.append(f)
         cur_chars += chars
+        cur_cats.add(cat)
     if cur:
         pages.append(cur)
     if not pages:

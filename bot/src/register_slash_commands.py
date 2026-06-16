@@ -59,11 +59,52 @@ COMMANDS = [
     },
     {
         "name": "digest",
-        "description": "Run the market-close digest now.",
+        "description": "Market-close digest: post now, pick its channel, or toggle hourly snapshot.",
         "type": 1,
         "options": [
-            {"name": "preview", "description": "Show only to you (don't post publicly)",
-             "type": BOOLEAN, "required": False},
+            {
+                "name": "now", "description": "Post the digest right now.",
+                "type": SUB_COMMAND,
+                "options": [
+                    {"name": "preview", "description": "Show only to you (don't post publicly)",
+                     "type": BOOLEAN, "required": False},
+                ],
+            },
+            {
+                "name": "channel", "description": "Pick which channel the digest posts to.",
+                "type": SUB_COMMAND,
+                "options": [
+                    {"name": "channel", "description": "Channel the digest posts to.",
+                     "type": CHANNEL, "required": True,
+                     "channel_types": [0, 5]},
+                ],
+            },
+            {
+                "name": "channel_clear",
+                "description": "Revert digest channel to the same one used by alerts.",
+                "type": SUB_COMMAND,
+            },
+            {
+                "name": "channel_show",
+                "description": "Show which channel the digest posts to.",
+                "type": SUB_COMMAND,
+            },
+            {
+                "name": "hourly", "description": "Turn the lightweight hourly snapshot on/off for this server.",
+                "type": SUB_COMMAND,
+                "options": [
+                    {"name": "state", "description": "on or off",
+                     "type": STRING, "required": True,
+                     "choices": [
+                         {"name": "on",  "value": "on"},
+                         {"name": "off", "value": "off"},
+                         {"name": "show", "value": "show"},
+                     ]},
+                    {"name": "channel", "description": "Optional: send hourly snapshot to this channel instead of the alerts one.",
+                     "type": CHANNEL, "required": False,
+                     "channel_types": [0, 5]},
+                ],
+            },
         ],
     },
     {

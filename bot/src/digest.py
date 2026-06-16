@@ -274,10 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channels = discord_helpers.resolve_channels(
-        conn, bot_token,
-        os.environ.get("DISCORD_CHANNEL_ID", "").strip() or None,
-    )
+    channels = discord_helpers.resolve_digest_channels_from_env(conn)
     if not bot_token or not channels:
         log.error("Bot token missing or no channels could be resolved.")
         return 1

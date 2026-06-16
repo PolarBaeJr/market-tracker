@@ -6,3 +6,6 @@ CRON_TZ=America/Toronto
 0 9 * * * root /app/cron.sh
 */15 * * * * root /app/tick.sh
 0 16 * * 1-5 root /app/digest.sh
+# Hourly lightweight snapshot — posts only to guilds opted in via
+# `/digest hourly on`. No-op otherwise.
+0 * * * * root /app/hourly.sh

@@ -73,13 +73,19 @@ def _write_cache(conn: sqlite3.Connection, cache: dict[str, str]) -> None:
         snapshot_store.set_setting(conn, SETTING_KEY, json.dumps(cache))
 
 
-def resolve_channels(conn: sqlite3.Connection, token: str,
-                     configured: str | None = None) -> list[str]:
-    """Return every channel id alerts/digest should post to.
+def _resolve_for_purpose(conn: sqlite3.Connection, token: str,
+                          configured: str | None,
+                          override_prefix: str,
+                          require_opt_in: bool = False,
+                          write_cache: bool = False) -> list[str]:
+    """Generic per-guild channel resolver.
 
-    If `configured` is set, it overrides everything (single-channel mode).
-    Otherwise: list the bot's guilds, pick a default channel per guild,
-    cache, and return all of them. Guilds the bot has left are dropped."""
+    `override_prefix` is the settings key prefix that lets a guild pick
+    its own channel for this purpose (e.g. "alert_channel" or
+    "digest_channel"). `require_opt_in` makes us skip guilds without an
+    explicit override (used by the hourly snapshot). `write_cache` is
+    only enabled for the alerts path so digest/hourly never overwrite
+    the shared default-channel discovery cache."""
     if configured:
         return [configured]
     if not token:
@@ -88,7 +94,8 @@ def resolve_channels(conn: sqlite3.Connection, token: str,
     cached = _read_cache(conn)
     guilds = _api_get("/users/@me/guilds", token)
     if not isinstance(guilds, list):
-        # Discord unreachable; trust the cache.
+        if require_opt_in:
+            return []
         return list(cached.values())
 
     resolved: dict[str, str] = {}
@@ -96,26 +103,61 @@ def resolve_channels(conn: sqlite3.Connection, token: str,
         gid = g.get("id")
         if not gid:
             continue
-        # Per-guild override takes precedence — set via `/alerts channel`.
-        override = snapshot_store.get_setting(conn, f"alert_channel:{gid}")
+        override = snapshot_store.get_setting(conn, f"{override_prefix}:{gid}")
         if override:
             resolved[gid] = override
+            continue
+        if require_opt_in:
             continue
         existing = cached.get(gid)
         if existing:
             resolved[gid] = existing
             continue
-        picked = _pick_for_guild(token, gid)
-        if picked:
-            resolved[gid] = picked
-            log.info("guild %s -> default channel %s", gid, picked)
+        if write_cache:
+            picked = _pick_for_guild(token, gid)
+            if picked:
+                resolved[gid] = picked
+                log.info("guild %s -> default channel %s", gid, picked)
+        elif gid in cached:
+            resolved[gid] = cached[gid]
 
-    if resolved != cached:
+    if write_cache and resolved != cached:
         _write_cache(conn, resolved)
     return list(resolved.values())
+
+
+def resolve_channels(conn: sqlite3.Connection, token: str,
+                     configured: str | None = None) -> list[str]:
+    """Channel resolution for live alerts. Per-guild override key is
+    `alert_channel:{guild_id}`. This is the only resolver that refreshes
+    the shared default-channel discovery cache."""
+    return _resolve_for_purpose(conn, token, configured,
+                                 "alert_channel", write_cache=True)
 
 
 def resolve_channels_from_env(conn: sqlite3.Connection) -> list[str]:
     token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
     configured = os.environ.get("DISCORD_CHANNEL_ID", "").strip() or None
     return resolve_channels(conn, token, configured)
+
+
+def resolve_digest_channels(conn: sqlite3.Connection, token: str,
+                            configured: str | None = None) -> list[str]:
+    """Channels the market-close digest posts to. Falls back to the
+    alert channel for guilds that haven't customised it."""
+    return _resolve_for_purpose(conn, token, configured, "digest_channel")
+
+
+def resolve_digest_channels_from_env(conn: sqlite3.Connection) -> list[str]:
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    configured = os.environ.get("DISCORD_CHANNEL_ID", "").strip() or None
+    return resolve_digest_channels(conn, token, configured)
+
+
+def resolve_hourly_channels_from_env(conn: sqlite3.Connection) -> list[str]:
+    """Hourly snapshot is opt-in per guild via `hourly_channel:{guild_id}`.
+    Returns [] when nobody has turned it on."""
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    configured = os.environ.get("DISCORD_CHANNEL_ID", "").strip() or None
+    return _resolve_for_purpose(conn, token, configured, "hourly_channel",
+                                 require_opt_in=True)

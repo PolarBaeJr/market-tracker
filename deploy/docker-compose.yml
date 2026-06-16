@@ -1,3 +1,7 @@
+networks:
+  edge:
+    external: true
+
 services:
   market-tracker:
     build:
@@ -6,8 +10,12 @@ services:
     image: market-tracker:latest
     container_name: market-tracker
     restart: unless-stopped
+    # Loopback port is kept so curl from the Pi still works; routing for
+    # market.polardev.org is handled by proxy-manager via the labels
+    # below, not by the host's nginx anymore.
     ports:
       - "127.0.0.1:3020:80"
+    networks: [edge]
     volumes:
       - fx_monitor_data:/var/lib/fx_monitor
     environment:
@@ -19,6 +27,17 @@ services:
       DISCORD_PUBLIC_KEY: ${DISCORD_PUBLIC_KEY:-}
       DISCORD_APPLICATION_ID: ${DISCORD_APPLICATION_ID:-}
       DISCORD_GUILD_ID: ${DISCORD_GUILD_ID:-}
+    # Discovery labels for proxy-manager. `proxy.enable` is gated by an
+    # env var so adding the labels doesn't immediately try to take traffic
+    # from the host nginx that currently serves market.polardev.org.
+    # Flip PROXY_MANAGER_ENABLE=true in .env (and remove the old host
+    # nginx site) when ready to cut over.
+    labels:
+      proxy.enable:     "${PROXY_MANAGER_ENABLE:-false}"
+      proxy.host:       "market.polardev.org"
+      proxy.port:       "80"
+      proxy.service:    "market-tracker"
+      proxy.unscalable: "true"
 
 volumes:
   fx_monitor_data:

@@ -1,6 +1,6 @@
 """Discord alerts. Detects new highs/lows on HKD/CAD, Wise effective, and
 every tracked instrument; groups results by category in a single message
-(HKD/CAD → Wise → Stocks → Bonds → ETF → Crypto → Indices → Commodities)
+(HKD/CAD → Wise → Stocks → ETF → Bonds → Crypto → Indices → Commodities)
 and posts that message to each guild's default channel. Stdlib only.
 
 Schema is self-bootstrapped in alerts_state so snapshot_store stays clean.
@@ -69,8 +69,10 @@ KIND_TO_CATEGORY = {
 
 
 # Display order + emoji for each category in the combined message.
+# Currency tracking (HKD/CAD + Wise) first, then equities (Stocks → ETF →
+# Bonds), then everything else.
 CATEGORY_ORDER = [
-    "HKD/CAD", "Wise", "Stocks", "Bonds", "ETF",
+    "HKD/CAD", "Wise", "Stocks", "ETF", "Bonds",
     "Crypto", "Indices", "Commodities", "FX", "Other",
 ]
 
@@ -889,20 +891,40 @@ def _render_snapshots(snaps: list[dict], today_date,
         by_cat.setdefault(s["category"], []).append(s)
 
     fields: list[dict] = []
+    # Discord caps embed field VALUE at 1024 chars. Build entity blocks
+    # one at a time and start a new "Stocks (2/2)" field whenever adding
+    # the next entity would overflow, so nothing gets silently truncated.
+    FIELD_VALUE_CAP = 1024
+    FENCE = "```ansi\n"
+    FENCE_CLOSE = "\n```"
+    BUDGET = FIELD_VALUE_CAP - len(FENCE) - len(FENCE_CLOSE)
+
     for cat in CATEGORY_ORDER:
         items = by_cat.get(cat) or []
         if not items:
             continue
         items.sort(key=lambda s: s["name"])
         emoji = CATEGORY_EMOJI.get(cat, "")
-        # Each entity becomes a multi-line block; blank lines separate
-        # entities. Wrapped in an ansi code block so deltas can carry
-        # color while the monospace alignment stays consistent.
-        body = "\n\n".join(_format_snapshot_block(s) for s in items)
-        value = f"```ansi\n{body}\n```"
-        if len(value) > 1024:
-            value = value[:1015] + "\n…```"
-        fields.append({"name": f"{emoji} {cat}", "value": value, "inline": False})
+        # Pack entities into chunks that fit the per-field budget.
+        chunks: list[list[str]] = [[]]
+        chunks_len = [0]
+        for s in items:
+            block = _format_snapshot_block(s)
+            sep_cost = 2 if chunks[-1] else 0  # "\n\n" between entities
+            cost = sep_cost + len(block)
+            if chunks_len[-1] + cost > BUDGET and chunks[-1]:
+                chunks.append([])
+                chunks_len.append(0)
+                cost = len(block)
+            chunks[-1].append(block)
+            chunks_len[-1] += cost
+        for i, chunk in enumerate(chunks):
+            if not chunk:
+                continue
+            label = (f"{emoji} {cat}" if len(chunks) == 1
+                     else f"{emoji} {cat} ({i + 1}/{len(chunks)})")
+            value = f"{FENCE}{(chr(10) + chr(10)).join(chunk)}{FENCE_CLOSE}"
+            fields.append({"name": label, "value": value, "inline": False})
 
     # Paginate fields if they don't fit in one embed's 25-field cap or
     # 6000-char total cap.

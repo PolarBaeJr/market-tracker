@@ -29,7 +29,9 @@ from datetime import date
 import alerts
 import digest as digest_mod
 import discord_helpers
+import hourly as hourly_mod
 import instrument_detect
+import instruments_pipeline
 import manage
 import snapshot_store
 
@@ -146,6 +148,33 @@ def _argv_for(command: str, sub: str | None, opts: dict) -> list[str] | None:
     return None
 
 
+def _force_refresh_live_alert(iid: str) -> None:
+    """After a new instrument is registered, fetch its first price tick
+    and PATCH the live alerts message in every channel so the user sees
+    it right away instead of waiting for the next */15 cron run."""
+    try:
+        conn = snapshot_store.connect(snapshot_store.default_db_path())
+        # Tick every enabled instrument — keeps the snapshot internally
+        # consistent (peak/trough/prev_close) and is only marginally
+        # slower than ticking just the new one.
+        try:
+            instruments_pipeline.tick(conn)
+        except Exception:
+            log.exception("post-track tick failed (continuing with refresh)")
+        bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+        channels = discord_helpers.resolve_channels_from_env(conn)
+        if not bot_token or not channels:
+            return
+        today = date.today()
+        snaps = alerts._build_snapshots(conn, today)
+        if snaps:
+            alerts.broadcast_live(conn, channels, bot_token, None,
+                                  today.isoformat(),
+                                  snaps=snaps, today_date=today)
+    except Exception:
+        log.exception("force-refresh after track failed for %s", iid)
+
+
 def _finalize_track(cand: dict, name_override: str | None,
                     shares: float | None, cost: float | None) -> str:
     """Run manage.py to register the chosen instrument + optional holding.
@@ -174,6 +203,7 @@ def _finalize_track(cand: dict, name_override: str | None,
         )
     elif shares is not None or cost is not None:
         lines.append("(provide both `shares` and `cost` to record a holding)")
+    _force_refresh_live_alert(iid)
     return "\n".join(lines)
 
 
@@ -485,7 +515,7 @@ def _handle_alerts(sub: str | None, opts: dict, guild_id: str) -> dict:
     return {"content": "⚠️ unknown subcommand.", "flags": EPHEMERAL}
 
 
-def _handle_digest(opts: dict, user_id: str) -> dict:
+def _handle_digest_now(opts: dict, user_id: str) -> dict:
     conn = snapshot_store.connect(snapshot_store.default_db_path())
     embeds = digest_mod.build_digest_pages(conn)
 
@@ -503,7 +533,7 @@ def _handle_digest(opts: dict, user_id: str) -> dict:
         }
 
     bot_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    channels = discord_helpers.resolve_channels_from_env(conn)
+    channels = discord_helpers.resolve_digest_channels_from_env(conn)
     if not bot_token or not channels:
         return {"content": "⚠️ no Discord channel resolved — bot may not be in a guild.",
                 "flags": EPHEMERAL}
@@ -514,6 +544,79 @@ def _handle_digest(opts: dict, user_id: str) -> dict:
     return {"content": (f"✅ Digest posted ({len(embeds)} page{'s' if len(embeds) > 1 else ''})."
                         if ok else "⚠️ posting failed; check logs."),
             "flags": EPHEMERAL}
+
+
+def _handle_digest_channel(sub: str, opts: dict, guild_id: str) -> dict:
+    """Manage the per-guild digest channel override.
+
+    `digest_channel:{guild_id}` falls back to the alert channel when
+    unset, so callers can keep both in the same channel by simply not
+    setting an override."""
+    if not guild_id:
+        return {"content": "⚠️ run this inside a server.", "flags": EPHEMERAL}
+    conn = snapshot_store.connect(snapshot_store.default_db_path())
+    key = f"digest_channel:{guild_id}"
+    if sub == "channel":
+        channel_id = opts.get("channel")
+        if not channel_id:
+            return {"content": "⚠️ no channel given.", "flags": EPHEMERAL}
+        with conn:
+            snapshot_store.set_setting(conn, key, str(channel_id))
+        return {"content": f"✅ Digest will post to <#{channel_id}>.",
+                "flags": EPHEMERAL}
+    if sub == "channel_clear":
+        with conn:
+            conn.execute("DELETE FROM settings WHERE key=?", (key,))
+        return {"content": "✅ Override cleared — digest will share the alerts channel.",
+                "flags": EPHEMERAL}
+    if sub == "channel_show":
+        override = snapshot_store.get_setting(conn, key)
+        if override:
+            return {"content": f"Digest currently posts to <#{override}>.",
+                    "flags": EPHEMERAL}
+        return {"content": "No override set — digest goes to the alerts channel.",
+                "flags": EPHEMERAL}
+    return {"content": "⚠️ unknown subcommand.", "flags": EPHEMERAL}
+
+
+def _handle_digest_hourly(opts: dict, guild_id: str) -> dict:
+    """Toggle the hourly lightweight snapshot for this guild.
+
+    Opting in sets `hourly_channel:{guild_id}` so the cron resolver picks
+    it up; opting out deletes the key."""
+    if not guild_id:
+        return {"content": "⚠️ run this inside a server.", "flags": EPHEMERAL}
+    conn = snapshot_store.connect(snapshot_store.default_db_path())
+    key = f"hourly_channel:{guild_id}"
+    state = (opts.get("state") or "").lower()
+    if state == "on":
+        channel = opts.get("channel")
+        if not channel:
+            # Default to the live-alerts channel so the user doesn't have
+            # to specify one when they don't care.
+            channel = snapshot_store.get_setting(conn, f"alert_channel:{guild_id}")
+        if not channel:
+            return {"content": (
+                "⚠️ no channel to post to. Either pass `channel:` or run "
+                "`/alerts set` first so I know where to send."),
+                "flags": EPHEMERAL}
+        with conn:
+            snapshot_store.set_setting(conn, key, str(channel))
+        return {"content": f"✅ Hourly snapshot ON · posting to <#{channel}>.",
+                "flags": EPHEMERAL}
+    if state == "off":
+        with conn:
+            conn.execute("DELETE FROM settings WHERE key=?", (key,))
+        return {"content": "✅ Hourly snapshot OFF for this server.",
+                "flags": EPHEMERAL}
+    if state == "show":
+        cur = snapshot_store.get_setting(conn, key)
+        if cur:
+            return {"content": f"Hourly snapshot is ON · posting to <#{cur}>.",
+                    "flags": EPHEMERAL}
+        return {"content": "Hourly snapshot is OFF for this server.",
+                "flags": EPHEMERAL}
+    return {"content": "⚠️ state must be on, off, or show.", "flags": EPHEMERAL}
 
 
 def _handle_modal_submit(payload: dict) -> dict:
@@ -585,7 +688,13 @@ def _handle_command(payload: dict) -> dict:
     if name == "help":
         return {"content": HELP_TEXT, "flags": EPHEMERAL}
     if name == "digest":
-        return _handle_digest(opts, user_id)
+        guild_id = payload.get("guild_id") or ""
+        if sub in ("channel", "channel_clear", "channel_show"):
+            return _handle_digest_channel(sub, opts, guild_id)
+        if sub == "hourly":
+            return _handle_digest_hourly(opts, guild_id)
+        # Default & explicit `now`.
+        return _handle_digest_now(opts, user_id)
     if name == "alerts":
         return _handle_alerts(sub, opts, payload.get("guild_id") or "")
     if name == "track":
@@ -603,7 +712,10 @@ def _handle_command(payload: dict) -> dict:
 
 HELP_TEXT = (
     "**Slash commands**\n"
-    "`/digest [preview:]` — run the market-close digest now\n"
+    "`/digest now [preview:]` — run the market-close digest now\n"
+    "`/digest channel channel:<#…>` — pick where the digest posts\n"
+    "`/digest channel_clear` · `/digest channel_show`\n"
+    "`/digest hourly state:on|off|show [channel:<#…>]` — toggle the hourly snapshot\n"
     "`/track symbol:<AAPL|bitcoin|5.HK|…> [name:] [shares:] [cost:]` — easiest way to add something\n"
     "`/holding set instrument:<id> shares:<n> cost:<n>` — add or update a position\n"
     "`/holding remove instrument:<id>` — drop a position\n"
@@ -638,6 +750,10 @@ def _patch_followup(application_id: str, token: str, data: dict) -> None:
 # Commands whose handler exceeds Discord's 3s timeout. Deferred responses
 # ack within milliseconds then PATCH the real reply via webhook.
 DEFERRED_COMMANDS = {"track"}
+
+# Modal-submit custom-id prefixes that need the same deferred treatment
+# because they run the slow yfinance/Yahoo/CoinGecko detection path.
+DEFERRED_MODAL_PREFIXES = ("alerts_track_submit:",)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -711,6 +827,28 @@ class Handler(BaseHTTPRequestHandler):
             self._json(response)
             return
         if itype == MODAL_SUBMIT:
+            custom_id = ((payload.get("data") or {}).get("custom_id") or "")
+            if any(custom_id.startswith(p) for p in DEFERRED_MODAL_PREFIXES):
+                # Ack with a deferred ephemeral message; finish detection
+                # and PATCH the real reply via webhook.
+                self._json({"type": DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+                            "data": {"flags": EPHEMERAL}})
+                try:
+                    response = _handle_modal_submit(payload)
+                except Exception as exc:
+                    log.exception("deferred modal_submit failed")
+                    response = {"type": UPDATE_MESSAGE,
+                                "data": {"content": f"⚠️ internal error: {exc}"}}
+                # We acked with a *new ephemeral message*, so any response
+                # type/flags from the handler are irrelevant — only the
+                # data.content/embeds get sent via the follow-up.
+                data = response.get("data") or {}
+                data.pop("flags", None)
+                if "content" not in data:
+                    data["content"] = ""
+                _patch_followup(payload.get("application_id"),
+                                payload.get("token"), data)
+                return
             try:
                 response = _handle_modal_submit(payload)
             except Exception as exc:

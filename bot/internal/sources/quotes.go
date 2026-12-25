@@ -133,6 +133,24 @@ func (c *Client) yahooQuote(symbol string) (*store.Quote, error) {
 	return nil, err
 }
 
+// Probe reports what each source says about a Yahoo symbol.
+func (c *Client) Probe(symbol string) string {
+	line := func(name string, q *store.Quote, err error) string {
+		if err != nil {
+			return fmt.Sprintf("%-6s FAILED  %v\n", name, err)
+		}
+		return fmt.Sprintf("%-6s ok      %g\n", name, q.Price)
+	}
+	q, err := c.yahooQuote(symbol)
+	out := line("yahoo", q, err)
+	alt := stooqSymbol(symbol)
+	if alt == "" {
+		return out + "stooq  has no equivalent for this symbol"
+	}
+	q, err = c.stooqQuote(alt)
+	return out + strings.TrimSpace(line("stooq", q, err))
+}
+
 func (c *Client) yahooChart(host, symbol string) (*store.Quote, error) {
 	var data struct {
 		Chart struct {
@@ -151,8 +169,8 @@ func (c *Client) yahooChart(host, symbol string) (*store.Quote, error) {
 			} `json:"result"`
 		} `json:"chart"`
 	}
-	// Yahoo throttles requests whose UA claims to be a full browser but whose
-	// TLS handshake is not, so send the short form.
+	// The Chrome-style client replaces this User-Agent with a full one. On an
+	// ordinary connection the short form does not claim to be a real browser.
 	err := c.getJSON("https://"+host+".finance.yahoo.com/v8/finance/chart/"+url.PathEscape(symbol),
 		url.Values{"range": {"1d"}, "interval": {"1d"}}, "Mozilla/5.0", &data)
 	if err != nil {

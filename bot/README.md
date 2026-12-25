@@ -56,6 +56,7 @@ The database schema is the same as the Python version's, so the existing volume 
 ```bash
 docker exec market-tracker market-tracker help
 docker exec market-tracker market-tracker quote 5000
+docker exec market-tracker market-tracker probe AAPL   # is Yahoo working?
 docker exec market-tracker market-tracker digest --dry-run
 docker exec market-tracker market-tracker instrument list
 docker exec market-tracker sqlite3 /var/lib/fx_monitor/market.db 'SELECT date, hkd_cad FROM snapshots ORDER BY date DESC LIMIT 10;'
@@ -75,4 +76,4 @@ DATA_DIR=/tmp/market WEB_ROOT=../website/dist go run ./cmd/market-tracker
 - BoC publishes the previous business day's rate, so the 9:00 run sees yesterday's. Wise provides intraday movement. FRED lags 1 to 3 days.
 - The Wise comparison and Yahoo chart endpoints are unofficial and can break. A failed source is logged and skipped. If Yahoo fails, US, Hong Kong, Tokyo and Shanghai symbols are fetched from Stooq instead.
 - A price that has not updated for 40 minutes is marked ⚪ with "Last updated 3h ago". A closed market does not count as old.
-- Instruments with source `yfinance` are fetched from Yahoo's chart API directly. The name is kept so existing rows keep working.
+- Instruments with source `yfinance` are fetched from Yahoo's chart API directly, with a Chrome-style TLS handshake (`sources/chrome.go`) like the Python library used. The name is kept so existing rows keep working.

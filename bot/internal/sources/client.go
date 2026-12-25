@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/PolarBaeJr/market-tracker/bot/internal/store"
@@ -23,6 +24,7 @@ const (
 // Client talks to every upstream source.
 type Client struct {
 	HTTP          *http.Client
+	Yahoo         *http.Client // used for Yahoo when set
 	FredKey       string
 	TwelveDataKey string
 	// Pause is the delay between per-symbol requests to the same host.
@@ -64,7 +66,11 @@ func (c *Client) get(base string, query url.Values, ua string) ([]byte, error) {
 		return nil, fmt.Errorf("GET %s: bad url", base)
 	}
 	req.Header.Set("User-Agent", ua)
-	resp, err := c.HTTP.Do(req)
+	client := c.HTTP
+	if c.Yahoo != nil && strings.HasSuffix(req.URL.Hostname(), ".finance.yahoo.com") {
+		client = c.Yahoo
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {

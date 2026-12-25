@@ -82,7 +82,13 @@ func New(cfg Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Cfg: cfg, Market: market.New(st, sources.New(cfg.FredKey, cfg.TwelveKey), cfg.Loc)}
+	src := sources.New(cfg.FredKey, cfg.TwelveKey)
+	// The Chrome-style client connects directly, so behind a proxy the ordinary
+	// one is used.
+	if env("HTTPS_PROXY", env("https_proxy", "")) == "" {
+		src.Yahoo = sources.NewChromeClient(nil)
+	}
+	a := &App{Cfg: cfg, Market: market.New(st, src, cfg.Loc)}
 	if cfg.Discord.Token != "" {
 		if a.Bot, err = discord.New(cfg.Discord, a.Market); err != nil {
 			return nil, err

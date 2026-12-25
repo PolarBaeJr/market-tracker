@@ -28,6 +28,7 @@ const usage = `usage: market-tracker <command>
   digest [--dry-run]         update the digest message
   hourly                     update the hourly message in opted-in servers
   quote AMOUNT               convert an HKD amount at today's rates
+  probe SYMBOL               test Yahoo and Stooq for a symbol, e.g. AAPL
   export [PATH]              write the dashboard JSON
   backfill [--days N] [--force]
   import DIR                 import legacy snapshot_YYYYMMDD.json files
@@ -119,6 +120,11 @@ func run(cmd string, args []string) error {
 			return errUsage
 		}
 		return say(a.Market.QuoteText(amount))
+	case "probe":
+		if len(args) != 1 {
+			return errUsage
+		}
+		return say(a.Market.Sources.Probe(args[0]), nil)
 	case "export":
 		path := a.DataFile()
 		if len(args) > 0 {

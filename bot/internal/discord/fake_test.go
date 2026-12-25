@@ -157,7 +157,7 @@ func setup(t *testing.T, cfg Config, instruments int) (*Bot, *fakeDiscord) {
 	for i := range instruments {
 		id := fmt.Sprintf("stooq:s%02d.us", i)
 		must(st.SaveInstrument(store.Instrument{ID: id, Kind: "stock", Source: "stooq", Symbol: id[6:], Name: id, Currency: "USD", IncludeInDigest: true, Enabled: true}))
-		must(st.SaveQuotes("2026-03-04", map[string]store.Quote{id: {Price: 100 + float64(i), TS: store.Stamp(noon)}}))
+		must(st.SaveQuotes("2026-03-04", noon, map[string]store.Quote{id: {Price: 100 + float64(i), TS: store.Stamp(noon)}}))
 	}
 	cfg.Token = "test"
 	b, err := New(cfg, m)

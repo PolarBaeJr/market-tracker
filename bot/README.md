@@ -73,5 +73,6 @@ DATA_DIR=/tmp/market WEB_ROOT=../website/dist go run ./cmd/market-tracker
 ## Notes
 
 - BoC publishes the previous business day's rate, so the 9:00 run sees yesterday's. Wise provides intraday movement. FRED lags 1 to 3 days.
-- The Wise comparison and Yahoo chart endpoints are unofficial and can break. A failed source is logged and skipped.
+- The Wise comparison and Yahoo chart endpoints are unofficial and can break. A failed source is logged and skipped. If Yahoo fails, US, Hong Kong, Tokyo and Shanghai symbols are fetched from Stooq instead.
+- A price that has not updated for 40 minutes is marked ⚪ with "Last updated 3h ago". A closed market does not count as old.
 - Instruments with source `yfinance` are fetched from Yahoo's chart API directly. The name is kept so existing rows keep working.

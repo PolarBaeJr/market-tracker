@@ -23,7 +23,7 @@ func TestTwoProcessesCanWriteAtOnce(t *testing.T) {
 		wg.Go(func() {
 			for i := range 100 {
 				ts := Stamp(time.Unix(int64(n*1000+i), 0))
-				if err := s.SaveQuotes("2026-03-04", map[string]Quote{"a": {Price: 1, TS: ts}}); err != nil {
+				if err := s.SaveQuotes("2026-03-04", time.Now(), map[string]Quote{"a": {Price: 1, TS: ts}}); err != nil {
 					t.Error(err)
 					return
 				}

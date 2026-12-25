@@ -163,7 +163,7 @@ func (m *Market) TickInstruments() error {
 		}
 	}
 	slog.Info("instrument tick", "updated", len(quotes), "tracked", len(list))
-	return m.Store.SaveQuotes(m.Today(), quotes)
+	return m.Store.SaveQuotes(m.Today(), m.Now(), quotes)
 }
 
 // Backfill imports up to days of historical BoC rates. Existing rows are kept

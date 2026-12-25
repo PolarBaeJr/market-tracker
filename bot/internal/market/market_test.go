@@ -192,3 +192,25 @@ func TestDetectRanksExactCryptoFirst(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestOldPricesAreMarked(t *testing.T) {
+	m := setup(t, sources1())
+	if _, err := m.AddInstrument(store.Instrument{ID: "s", Kind: "etf", Source: "stooq", Symbol: "x.us"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.TickInstruments(); err != nil {
+		t.Fatal(err)
+	}
+	start := m.Now()
+	m.Sources.HTTP.Transport = web{}
+	for wait, want := range map[time.Duration]time.Duration{0: 0, 30 * time.Minute: 0, 3 * time.Hour: 3 * time.Hour} {
+		m.Now = func() time.Time { return start.Add(wait) }
+		if err := m.TickInstruments(); err != nil {
+			t.Fatal(err)
+		}
+		// The quote's own trade time is hours old and must not matter.
+		if e, err := m.Entities(); err != nil || len(e) != 1 || e[0].Age != want {
+			t.Errorf("after %v: got %+v (%v), want age %v", wait, e, err, want)
+		}
+	}
+}

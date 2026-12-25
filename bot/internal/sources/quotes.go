@@ -5,8 +5,10 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +59,68 @@ func (c *Client) stooqQuote(symbol string) (*store.Quote, error) {
 }
 
 // ----- Yahoo chart API (stored as source "yfinance") -----
+
+// yahooQuotes falls back to Stooq for symbols that Yahoo does not return. Once
+// Yahoo refuses the client it is left alone for the rest of the run.
+func (c *Client) yahooQuotes(symbols []string) map[string]store.Quote {
+	refused := false
+	return c.each(symbols, func(sym string) (*store.Quote, error) {
+		err := errors.New("yahoo is refusing requests")
+		if !refused {
+			var q *store.Quote
+			if q, err = c.yahooQuote(sym); err == nil {
+				return q, nil
+			}
+			if refused = blocked(err); refused {
+				slog.Warn("yahoo is refusing requests; using stooq where possible", "err", err)
+			}
+		}
+		alt := stooqSymbol(sym)
+		if alt == "" {
+			return nil, fmt.Errorf("%w (no stooq equivalent)", err)
+		}
+		q, err2 := c.stooqQuote(alt)
+		if err2 != nil {
+			return nil, errors.Join(err, err2)
+		}
+		// Stooq answers with the last trade however old it is.
+		now := time.Now()
+		if t, err := time.Parse(time.RFC3339Nano, q.TS); err != nil || now.Sub(t) > 5*24*time.Hour {
+			return nil, errors.New("yahoo failed and the stooq price is too old")
+		}
+		// Stooq's clock runs ahead of UTC. Stamp it like a Yahoo quote so that
+		// it cannot outrank the next one.
+		q.TS = store.Stamp(now)
+		return q, nil
+	})
+}
+
+var (
+	plainUS   = regexp.MustCompile(`^[A-Z]{1,5}(-[A-Z])?$`)
+	stooqIdx  = map[string]string{"^GSPC": "^spx", "^NDX": "^ndx", "^DJI": "^dji", "^HSI": "^hsi"}
+	stooqExch = map[string]string{"HK": ".hk", "T": ".jp", "SS": ".cn"}
+)
+
+// stooqSymbol translates a Yahoo symbol, or returns "" for markets that
+// Stooq's free feed does not cover, such as Toronto and Shenzhen.
+func stooqSymbol(yahoo string) string {
+	sym := strings.ToUpper(yahoo)
+	if idx := stooqIdx[sym]; idx != "" {
+		return idx
+	}
+	if plainUS.MatchString(sym) {
+		return strings.ToLower(sym) + ".us"
+	}
+	base, exch, _ := strings.Cut(sym, ".")
+	suf := stooqExch[exch]
+	if suf == "" || base == "" {
+		return ""
+	}
+	if exch == "HK" {
+		base = strings.TrimLeft(base, "0") // 0700.HK is 700.hk
+	}
+	return strings.ToLower(base) + suf
+}
 
 func (c *Client) yahooQuote(symbol string) (*store.Quote, error) {
 	var err error

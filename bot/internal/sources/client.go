@@ -38,6 +38,21 @@ func New(fredKey, twelveDataKey string) *Client {
 	}
 }
 
+type statusError struct {
+	url  string
+	code int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("GET %s: %d %s", e.url, e.code, http.StatusText(e.code))
+}
+
+// blocked reports whether the site is refusing this client altogether.
+func blocked(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && (se.code == http.StatusTooManyRequests || se.code == http.StatusForbidden || se.code == http.StatusUnauthorized)
+}
+
 // get never includes the query string in errors, since it can hold API keys.
 func (c *Client) get(base string, query url.Values, ua string) ([]byte, error) {
 	u := base
@@ -59,7 +74,7 @@ func (c *Client) get(base string, query url.Values, ua string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", base, resp.Status)
+		return nil, &statusError{base, resp.StatusCode}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxBody))
 }
@@ -82,7 +97,7 @@ func (c *Client) Quotes(source string, symbols []string) map[string]store.Quote 
 	case "stooq":
 		return c.each(symbols, c.stooqQuote)
 	case "yfinance":
-		return c.each(symbols, c.yahooQuote)
+		return c.yahooQuotes(symbols)
 	case "coingecko":
 		return c.coingeckoQuotes(symbols)
 	case "twelvedata":

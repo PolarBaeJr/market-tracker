@@ -105,8 +105,8 @@ type Quote struct {
 	Open, High, Low, Volume *float64
 }
 
-// SaveQuotes writes a price tick and updates day's OHLC for each instrument id.
-func (s *Store) SaveQuotes(day string, quotes map[string]Quote) error {
+// SaveQuotes writes a price tick, day's OHLC and the fetch time per instrument id.
+func (s *Store) SaveQuotes(day string, fetched time.Time, quotes map[string]Quote) error {
 	return s.tx(func(tx *sql.Tx) error {
 		for id, q := range quotes {
 			// The instrument may have been removed while quotes were in flight.
@@ -132,6 +132,10 @@ func (s *Store) SaveQuotes(day string, quotes map[string]Quote) error {
 				id, day, q.Open, q.High, q.Low, q.Price, q.Volume); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO price_fetches (instrument_id, fetched_at) VALUES (?,?)`,
+				id, Stamp(fetched)); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -146,6 +150,16 @@ func scanTick(r *sql.Rows, t *PriceTick) error { return r.Scan(&t.TS, &t.Price) 
 
 func (s *Store) LatestPrice(id string) (*PriceTick, error) {
 	return first(s, scanTick, `SELECT ts, price FROM price_ticks WHERE instrument_id=? ORDER BY ts DESC LIMIT 1`, id)
+}
+
+// PriceFetched is when the latest price was fetched, or "" if not recorded.
+func (s *Store) PriceFetched(id string) (string, error) {
+	v, err := first(s, func(r *sql.Rows, v *string) error { return r.Scan(v) },
+		`SELECT fetched_at FROM price_fetches WHERE instrument_id=?`, id)
+	if err != nil || v == nil {
+		return "", err
+	}
+	return *v, nil
 }
 
 type DayRange struct {

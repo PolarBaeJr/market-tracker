@@ -72,6 +72,17 @@ func price(v float64) string {
 	return commas(v, 2)
 }
 
+// ago words an age for people.
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+}
+
 type field struct {
 	category string
 	split    bool
@@ -130,6 +141,8 @@ func entityBlock(e market.Entity, past bool) string {
 	peakPct := market.Pct(e.Current, &e.Peak)
 	status := "🟡"
 	switch {
+	case e.Age > 0:
+		status = "⚪"
 	case peakPct == nil || math.Abs(*peakPct) < 0.005:
 		status = "🟢"
 	case *peakPct < -0.5:
@@ -150,6 +163,9 @@ func entityBlock(e market.Entity, past bool) string {
 		lines = append(lines, line)
 	}
 	row(current, strings.TrimSpace(price(e.Current)+" "+e.Currency), nil)
+	if e.Age > 0 {
+		lines = append(lines, fmt.Sprintf("    %-14s%s%12s%s", "Last updated", ansiYellow, ago(e.Age), ansiReset))
+	}
 	if peakPct != nil && math.Abs(*peakPct) > 1e-6 {
 		row(peak, price(e.Peak), peakPct)
 	}
@@ -280,12 +296,16 @@ func signed(v *float64) string {
 // rangeLines are the rows shared by the Wise and instrument sections.
 func rangeLines(e market.Entity, places int, versus string) []string {
 	net := e.Peak - e.Trough
-	return []string{
+	var out []string
+	if e.Age > 0 {
+		out = append(out, "Last updated      "+ago(e.Age))
+	}
+	return append(out,
 		fmt.Sprintf("Today's peak      %s", rate(&e.Peak, places)),
 		fmt.Sprintf("Today's minimum   %s", rate(&e.Trough, places)),
 		fmt.Sprintf("Net diff (range)  %s  (%s)", rate(&net, places), signed(market.Pct(e.Peak, &e.Trough))),
 		fmt.Sprintf("%-18s%s", versus, signed(market.Pct(e.Current, e.PrevClose))),
-	}
+	)
 }
 
 func portfolioLines(p market.Portfolio) []string {

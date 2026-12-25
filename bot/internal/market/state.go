@@ -1,6 +1,10 @@
 package market
 
-import "github.com/PolarBaeJr/market-tracker/bot/internal/store"
+import (
+	"time"
+
+	"github.com/PolarBaeJr/market-tracker/bot/internal/store"
+)
 
 // Entity is the current state of one tracked thing, ready to render.
 type Entity struct {
@@ -15,6 +19,22 @@ type Entity struct {
 	PrevClose *float64
 	Markers   []string
 	InDigest  bool
+	// Age is how old the price is, set only once updates have stopped.
+	Age time.Duration
+}
+
+// staleAfter allows two missed 15-minute ticks before a price counts as old.
+const staleAfter = 40 * time.Minute
+
+func (m *Market) age(stamp string) time.Duration {
+	t, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return 0
+	}
+	if d := m.Now().Sub(t); d > staleAfter {
+		return d
+	}
+	return 0
 }
 
 // Categories in display order.
@@ -61,6 +81,9 @@ func (m *Market) EntitiesOn(day string) ([]Entity, error) {
 		}
 		if cur := snap.WiseEffective(); cur != nil {
 			e := Entity{Category: "Wise", Name: "Wise effective", Current: *cur, Peak: *cur, Trough: *cur, Markers: markers(fired, "wise_effective_")}
+			if !past && snap.Wise.FetchedAt != nil {
+				e.Age = m.age(*snap.Wise.FetchedAt)
+			}
 			for _, t := range snap.WiseTicks {
 				if t.EffectiveRate != nil {
 					e.Peak, e.Trough = max(e.Peak, *t.EffectiveRate), min(e.Trough, *t.EffectiveRate)
@@ -89,6 +112,13 @@ func (m *Market) EntitiesOn(day string) ([]Entity, error) {
 			Markers: markers(fired, "inst:"+i.ID+":"), InDigest: i.IncludeInDigest}
 		if e.Category == "" {
 			e.Category = "Other"
+		}
+		if !past {
+			at, err := m.Store.PriceFetched(i.ID)
+			if err != nil {
+				return nil, err
+			}
+			e.Age = m.age(at)
 		}
 		prev, err := m.Store.PreviousClose(i.ID, day)
 		if err != nil {

@@ -67,6 +67,13 @@ CREATE TABLE IF NOT EXISTS daily_close (
   PRIMARY KEY (instrument_id, date),
   FOREIGN KEY (instrument_id) REFERENCES instruments(id) ON DELETE CASCADE
 );
+-- When each price was last fetched. price_ticks.ts can be the trade time, which
+-- is legitimately old while a market is closed.
+CREATE TABLE IF NOT EXISTS price_fetches (
+  instrument_id TEXT PRIMARY KEY,
+  fetched_at TEXT NOT NULL,
+  FOREIGN KEY (instrument_id) REFERENCES instruments(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS holdings (
   instrument_id TEXT PRIMARY KEY,
   shares REAL NOT NULL,

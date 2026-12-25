@@ -300,3 +300,21 @@ func (s *Store) PriorWiseEffective(day string) (*float64, error) {
 		`SELECT wise_effective_rate FROM snapshots WHERE date<? AND wise_effective_rate IS NOT NULL
 		 ORDER BY date DESC LIMIT 1`, day)
 }
+
+const recordedDays = `SELECT date FROM (SELECT date FROM snapshots UNION SELECT date FROM daily_close)`
+
+func scanDay(r *sql.Rows, d *string) error { return r.Scan(d) }
+
+// DaysBefore lists up to limit days with data before day, newest first.
+func (s *Store) DaysBefore(day string, limit int) ([]string, error) {
+	return collect(s, scanDay, recordedDays+` WHERE date<? ORDER BY date DESC LIMIT ?`, day, limit)
+}
+
+// DayAfter is the first day with data after day and before end, or "".
+func (s *Store) DayAfter(day, end string) (string, error) {
+	d, err := first(s, scanDay, recordedDays+` WHERE date>? AND date<? ORDER BY date LIMIT 1`, day, end)
+	if err != nil || d == nil {
+		return "", err
+	}
+	return *d, nil
+}

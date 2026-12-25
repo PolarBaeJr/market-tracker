@@ -122,7 +122,11 @@ func paginate(fields []field, perPage int) [][]*discordgo.MessageEmbedField {
 
 // ----- live snapshot -----
 
-func entityBlock(e market.Entity) string {
+func entityBlock(e market.Entity, past bool) string {
+	current, peak, versus := "Current", "Today's peak", "vs Yesterday"
+	if past {
+		current, peak, versus = "Close", "Day's peak", "vs Prior day"
+	}
 	peakPct := market.Pct(e.Current, &e.Peak)
 	status := "🟡"
 	switch {
@@ -145,12 +149,12 @@ func entityBlock(e market.Entity) string {
 		}
 		lines = append(lines, line)
 	}
-	row("Current", strings.TrimSpace(price(e.Current)+" "+e.Currency), nil)
+	row(current, strings.TrimSpace(price(e.Current)+" "+e.Currency), nil)
 	if peakPct != nil && math.Abs(*peakPct) > 1e-6 {
-		row("Today's peak", price(e.Peak), peakPct)
+		row(peak, price(e.Peak), peakPct)
 	}
 	if pct := market.Pct(e.Current, e.PrevClose); pct != nil {
-		row("vs Yesterday", price(*e.PrevClose), pct)
+		row(versus, price(*e.PrevClose), pct)
 	}
 	for i, m := range e.Markers {
 		label := ""
@@ -165,6 +169,15 @@ func entityBlock(e market.Entity) string {
 // Live renders the market snapshot, one embed per page. There is always at
 // least one page.
 func Live(title string, entities []market.Entity, filter string, now time.Time) []*discordgo.MessageEmbed {
+	return snapshot(title, entities, filter, now, false)
+}
+
+// History renders a past day in the same layout.
+func History(entities []market.Entity, day time.Time) []*discordgo.MessageEmbed {
+	return snapshot("🗓️ Market History", entities, "", day, true)
+}
+
+func snapshot(title string, entities []market.Entity, filter string, now time.Time, past bool) []*discordgo.MessageEmbed {
 	if needle := strings.ToLower(filter); needle != "" {
 		var kept []market.Entity
 		for _, e := range entities {
@@ -195,7 +208,7 @@ func Live(title string, entities []market.Entity, filter string, now time.Time) 
 		slices.SortStableFunc(items, func(a, b market.Entity) int { return strings.Compare(a.Name, b.Name) })
 		var blocks []string
 		for _, e := range items {
-			blocks = append(blocks, entityBlock(e))
+			blocks = append(blocks, entityBlock(e, past))
 		}
 		chunks := chunk(blocks, "ansi", "\n\n")
 		for i, value := range chunks {
@@ -209,7 +222,10 @@ func Live(title string, entities []market.Entity, filter string, now time.Time) 
 	pages := paginate(fields, 6)
 	var out []*discordgo.MessageEmbed
 	for i, p := range pages {
-		footer := "Live state"
+		footer, stamp := "Live state", now.UTC().Format(time.RFC3339)
+		if past {
+			footer, stamp = "End of day", ""
+		}
 		if len(pages) > 1 {
 			footer += fmt.Sprintf(" · Page %d of %d", i+1, len(pages))
 		}
@@ -226,13 +242,16 @@ func Live(title string, entities []market.Entity, filter string, now time.Time) 
 		out = append(out, &discordgo.MessageEmbed{
 			Title: title, Description: desc, Color: color, Fields: p,
 			Footer:    &discordgo.MessageEmbedFooter{Text: footer},
-			Timestamp: now.UTC().Format(time.RFC3339),
+			Timestamp: stamp,
 		})
 	}
 	return out
 }
 
 // ----- market-close digest -----
+
+// DigestTitle starts every digest title.
+const DigestTitle = "📊 Market close"
 
 func rate(v *float64, places int) string {
 	if v == nil {
@@ -340,7 +359,7 @@ func Digest(entities []market.Entity, p market.Portfolio, now time.Time) []*disc
 			footer = fmt.Sprintf("Page %d of %d", i+1, len(pages))
 		}
 		out = append(out, &discordgo.MessageEmbed{
-			Title: "📊 Market close — " + now.Format("Mon Jan 02, 2006"), Color: blurple, Fields: pg,
+			Title: DigestTitle + " — " + now.Format("Mon Jan 02, 2006"), Color: blurple, Fields: pg,
 			Footer:    &discordgo.MessageEmbedFooter{Text: footer},
 			Timestamp: now.UTC().Format(time.RFC3339),
 		})

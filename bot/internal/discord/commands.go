@@ -86,4 +86,5 @@ const helpText = "**Slash commands**\n" +
 	"`/instrument add id:<id> kind:<…> source:<…> symbol:<…> name:<…> [currency:<…>]`\n" +
 	"`/instrument remove id:<id>`: remove and wipe history\n" +
 	"`/instrument disable id:<id>` · `/instrument enable id:<id>` · `/instrument list`\n" +
-	"`/ping` · `/help`"
+	"`/ping` · `/help`\n" +
+	"Previous days: press **History** on the live message (only you see it)."

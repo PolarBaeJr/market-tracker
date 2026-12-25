@@ -8,25 +8,26 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/PolarBaeJr/market-tracker/bot/internal/market"
 	"github.com/PolarBaeJr/market-tracker/bot/internal/render"
-	"github.com/PolarBaeJr/market-tracker/bot/internal/store"
 )
 
-const liveTitle = "📊 Live Market Snapshot"
+// Titles identify the bot's own messages when searching a channel.
+const (
+	liveTitle   = "📊 Live Market Snapshot"
+	hourlyTitle = "🕒 Hourly Market Snapshot"
+)
 
-func liveKey(channel, day string) string   { return "alert_msg:" + channel + ":" + day }
-func filterKey(channel, day string) string { return "alert_filter:" + channel + ":" + day }
-func pageKey(channel, day string) string   { return "alert_page:" + channel + ":" + day }
+func filterKey(channel string) string { return "live_filter:" + channel }
+func pageKey(channel string) string   { return "live_page:" + channel }
 
-// ----- live message: exactly one per channel per day -----
+// messageKey stores the id of the one message of a kind in a channel.
+func messageKey(kind, channel string) string { return kind + "_message:" + channel }
 
-// CheckAlerts runs detection and refreshes the live message once anything has
-// fired today.
+// CheckAlerts runs detection and refreshes the live message.
 func (b *Bot) CheckAlerts() error {
 	channels, err := b.alertChannels()
 	if err != nil || len(channels) == 0 {
@@ -39,11 +40,7 @@ func (b *Bot) CheckAlerts() error {
 	if fired > 0 {
 		slog.Info("alerts fired", "count", fired)
 	}
-	all, err := b.store.AlertsOn(b.market.Today())
-	if err != nil || len(all) == 0 {
-		return err
-	}
-	return b.publishTo(channels)
+	return b.PublishLive()
 }
 
 // PublishLive refreshes the live message in every alert channel.
@@ -52,45 +49,50 @@ func (b *Bot) PublishLive() error {
 	if err != nil {
 		return err
 	}
-	return b.publishTo(channels)
+	entities, err := b.market.Entities()
+	if err != nil || len(entities) == 0 {
+		return err
+	}
+	return b.publish("live", liveTitle, channels, func(ch string) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error) {
+		return b.liveView(ch, entities)
+	})
 }
 
-func (b *Bot) publishTo(channels []string) error {
+type viewFunc func(channel string) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error)
+
+// publish keeps exactly one message of kind in each channel, editing it forever.
+func (b *Bot) publish(kind, title string, channels []string, view viewFunc) error {
 	unlock, err := b.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	entities, err := b.market.Entities()
-	if err != nil || len(entities) == 0 {
-		return err
-	}
 	var errs []error
 	for _, ch := range channels {
-		if err := b.publishChannel(ch, entities); err != nil {
-			errs = append(errs, fmt.Errorf("live message in %s: %w", ch, err))
+		if err := b.upsert(kind, title, ch, view); err != nil {
+			errs = append(errs, fmt.Errorf("%s message in %s: %w", kind, ch, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// publishChannel edits today's message. It creates one only when it is certain
-// that none exists; every uncertain outcome is left for the next tick.
+// upsert edits the channel's message. It creates one only when it is certain
+// that none exists; every uncertain outcome is left for the next run.
 // The caller must hold the lock.
-func (b *Bot) publishChannel(channel string, entities []market.Entity) error {
-	day := b.market.Today()
-	embed, components, err := b.liveView(channel, entities)
+func (b *Bot) upsert(kind, title, channel string, view viewFunc) error {
+	embed, components, err := view(channel)
 	if err != nil {
 		return err
 	}
-	key := liveKey(channel, day)
+	key := messageKey(kind, channel)
 	id, err := b.store.Setting(key)
 	if err != nil {
 		return err
 	}
 	if id == "" {
-		// An earlier attempt may have timed out after Discord created it.
-		if id, err = b.findLive(channel, day); err != nil {
+		// Adopt a message from an earlier version, or from a send that timed
+		// out after Discord created it.
+		if id, err = b.findMessage(channel, title); err != nil {
 			return fmt.Errorf("look for existing message: %w", err)
 		}
 		if id != "" {
@@ -116,14 +118,14 @@ func (b *Bot) publishChannel(channel string, entities []market.Entity) error {
 		Embeds: []*discordgo.MessageEmbed{embed}, Components: components,
 	})
 	if err != nil {
-		// Forget a deleted id so that the next tick searches the channel.
+		// Forget a deleted id so that the next run searches the channel.
 		return errors.Join(err, b.store.DeleteSettings(key))
 	}
 	return b.store.SetSetting(key, msg.ID)
 }
 
-// findLive searches recent messages for this bot's live message for day.
-func (b *Bot) findLive(channel, day string) (string, error) {
+// findMessage returns this bot's newest recent message with the given title.
+func (b *Bot) findMessage(channel, title string) (string, error) {
 	me, err := b.self()
 	if err != nil {
 		return "", err
@@ -133,19 +135,8 @@ func (b *Bot) findLive(channel, day string) (string, error) {
 		return "", err
 	}
 	for _, m := range msgs {
-		if m.Author == nil || m.Author.ID != me {
-			continue
-		}
-		for _, row := range m.Components {
-			r, ok := row.(*discordgo.ActionsRow)
-			if !ok {
-				continue
-			}
-			for _, c := range r.Components {
-				if btn, ok := c.(*discordgo.Button); ok && btn.CustomID == "alerts_refresh:"+day {
-					return m.ID, nil
-				}
-			}
+		if m.Author != nil && m.Author.ID == me && len(m.Embeds) > 0 && strings.HasPrefix(m.Embeds[0].Title, title) {
+			return m.ID, nil
 		}
 	}
 	return "", nil
@@ -153,19 +144,18 @@ func (b *Bot) findLive(channel, day string) (string, error) {
 
 // liveView renders the channel's current filter and page selection.
 func (b *Bot) liveView(channel string, entities []market.Entity) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error) {
-	day := b.market.Today()
-	filter, err := b.store.Setting(filterKey(channel, day))
+	filter, err := b.store.Setting(filterKey(channel))
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := b.store.Setting(pageKey(channel, day))
+	raw, err := b.store.Setting(pageKey(channel))
 	if err != nil {
 		return nil, nil, err
 	}
 	pages := render.Live(liveTitle, entities, filter, b.market.LocalNow())
 	page, _ := strconv.Atoi(raw)
 	page = max(0, min(page, len(pages)-1))
-	return pages[page], liveComponents(day, page, len(pages), filter != ""), nil
+	return pages[page], liveComponents(page, len(pages), filter != ""), nil
 }
 
 func button(label, id, emoji string, style discordgo.ButtonStyle, disabled bool) discordgo.Button {
@@ -176,20 +166,21 @@ func button(label, id, emoji string, style discordgo.ButtonStyle, disabled bool)
 	return b
 }
 
-func liveComponents(day string, page, total int, filtered bool) []discordgo.MessageComponent {
+func liveComponents(page, total int, filtered bool) []discordgo.MessageComponent {
 	filterStyle := discordgo.SecondaryButton
 	if filtered {
 		filterStyle = discordgo.PrimaryButton
 	}
 	row := []discordgo.MessageComponent{
-		button("Refresh", "alerts_refresh:"+day, "🔄", discordgo.SecondaryButton, false),
-		button("Track", "alerts_track:"+day, "➕", discordgo.SuccessButton, false),
-		button("Filter", "alerts_filter:"+day, "🔍", filterStyle, false),
+		button("Refresh", "alerts_refresh", "🔄", discordgo.SecondaryButton, false),
+		button("Track", "alerts_track", "➕", discordgo.SuccessButton, false),
+		button("Filter", "alerts_filter", "🔍", filterStyle, false),
+		button("History", "history", "🗓️", discordgo.SecondaryButton, false),
 	}
 	if filtered {
-		row = append(row, button("Clear filter", "alerts_clear_filter:"+day, "", discordgo.DangerButton, false))
+		row = append(row, button("Clear filter", "alerts_clear_filter", "", discordgo.DangerButton, false))
 	}
-	return append([]discordgo.MessageComponent{discordgo.ActionsRow{Components: row}}, pager("alerts_page:"+day, page, total)...)
+	return append([]discordgo.MessageComponent{discordgo.ActionsRow{Components: row}}, pager("alerts_page", page, total)...)
 }
 
 // pager is a Prev/Next row, or nothing for a single page.
@@ -204,7 +195,7 @@ func pager(prefix string, page, total int) []discordgo.MessageComponent {
 	}}}
 }
 
-// ----- digest and hourly: one message each, however many pages -----
+// ----- digest and hourly -----
 
 func newToken() string {
 	raw := make([]byte, 8)
@@ -212,51 +203,20 @@ func newToken() string {
 	return hex.EncodeToString(raw)
 }
 
-// pagedMessage stores pages for the buttons and returns the first page.
-func (b *Bot) pagedMessage(pages []*discordgo.MessageEmbed) (*discordgo.MessageSend, error) {
-	msg := &discordgo.MessageSend{Embeds: pages[:1]}
+// paged stores pages for the buttons under token and returns the first one.
+func (b *Bot) paged(token string, pages []*discordgo.MessageEmbed) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error) {
 	if len(pages) > 1 {
-		token := newToken()
 		if err := b.store.SavePages(token, pages); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		msg.Components = pager("pages:"+token, 0, len(pages))
 	}
-	return msg, nil
+	return pages[0], pager("pages:"+token, 0, len(pages)), nil
 }
 
-// postOnce sends pages as one message per channel. With a slot, each channel
-// gets that slot's post at most once, across restarts and processes.
-func (b *Bot) postOnce(slot string, channels []string, pages []*discordgo.MessageEmbed) (int, error) {
-	msg, err := b.pagedMessage(pages)
-	if err != nil {
-		return 0, err
-	}
-	sent := 0
-	var errs []error
-	for _, ch := range channels {
-		claim := slot + ":" + ch
-		if slot != "" {
-			won, err := b.store.Claim(claim)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			if !won {
-				slog.Info("already posted; skipping", "slot", slot, "channel", ch)
-				continue
-			}
-		}
-		if _, err := b.s.ChannelMessageSendComplex(ch, msg); err != nil {
-			errs = append(errs, fmt.Errorf("post to %s: %w", ch, err))
-			if slot != "" && rejected(err) {
-				errs = append(errs, b.store.Unclaim(claim))
-			}
-			continue
-		}
-		sent++
-	}
-	return sent, errors.Join(errs...)
+func (b *Bot) publishPages(kind, title string, channels []string, pages []*discordgo.MessageEmbed) error {
+	return b.publish(kind, title, channels, func(ch string) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error) {
+		return b.paged(kind+"-"+ch, pages)
+	})
 }
 
 // DigestPages renders today's market-close digest.
@@ -274,40 +234,33 @@ func DigestPages(m *market.Market) ([]*discordgo.MessageEmbed, error) {
 	return render.Digest(entities, p, m.LocalNow()), nil
 }
 
-// PostDigest posts the digest. A scheduled digest goes out once per day; a
-// manual one always posts.
-func (b *Bot) PostDigest(scheduled bool) (int, error) {
+// PostDigest updates the digest message in every digest channel.
+func (b *Bot) PostDigest() ([]string, error) {
 	pages, err := b.DigestPages()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	channels, err := b.digestChannels()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if len(channels) == 0 {
-		return 0, errors.New("no digest channel found; is the bot in a server?")
+		return nil, errors.New("no digest channel found; is the bot in a server?")
 	}
-	slot := ""
-	if scheduled {
-		slot = "digest:" + b.market.Today()
-	}
-	return b.postOnce(slot, channels, pages)
+	return channels, b.publishPages("digest", render.DigestTitle, channels, pages)
 }
 
-// PostHourly posts the opt-in hourly snapshot, once per clock hour.
-func (b *Bot) PostHourly() (int, error) {
+// PostHourly updates the opt-in hourly message.
+func (b *Bot) PostHourly() ([]string, error) {
 	channels, err := b.hourlyChannels()
 	if err != nil || len(channels) == 0 {
-		return 0, err
+		return nil, err
 	}
 	entities, err := b.market.Entities()
 	if err != nil || len(entities) == 0 {
-		return 0, err
+		return nil, err
 	}
-	now := b.market.LocalNow()
-	return b.postOnce("hourly:"+store.Stamp(now.Truncate(time.Hour)), channels,
-		render.Live("🕒 Hourly Market Snapshot", entities, "", now))
+	return channels, b.publishPages("hourly", hourlyTitle, channels, render.Live(hourlyTitle, entities, "", b.market.LocalNow()))
 }
 
 // splitID separates "prefix:rest".

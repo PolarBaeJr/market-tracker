@@ -1,5 +1,7 @@
 package market
 
+import "github.com/PolarBaeJr/market-tracker/bot/internal/store"
+
 // Entity is the current state of one tracked thing, ready to render.
 type Entity struct {
 	ID        string
@@ -24,20 +26,30 @@ var kindCategory = map[string]string{
 }
 
 // Entities returns HKD/CAD, Wise and every enabled instrument with a price.
-func (m *Market) Entities() ([]Entity, error) {
-	today := m.Today()
-	fired, err := m.Store.AlertsOn(today)
+func (m *Market) Entities() ([]Entity, error) { return m.EntitiesOn(m.Today()) }
+
+// EntitiesOn is Entities for a given day. For past days Current is the last
+// value recorded that day.
+func (m *Market) EntitiesOn(day string) ([]Entity, error) {
+	past := day < m.Today()
+	fired, err := m.Store.AlertsOn(day)
 	if err != nil {
 		return nil, err
 	}
-	snap, err := m.Store.Snapshot(today)
+	snap, err := m.Store.Snapshot(day)
 	if err != nil {
 		return nil, err
+	}
+	if snap == nil && !past {
+		// Before the 9:00 run, keep showing the latest rates.
+		if snap, err = m.Store.PreviousSnapshot(day); err != nil {
+			return nil, err
+		}
 	}
 	var out []Entity
 	if snap != nil {
 		if cur := snap.Rates.HKDCAD; cur != nil {
-			prev, err := m.Store.PreviousSnapshot(today)
+			prev, err := m.Store.PreviousSnapshot(snap.Day)
 			if err != nil {
 				return nil, err
 			}
@@ -54,7 +66,7 @@ func (m *Market) Entities() ([]Entity, error) {
 					e.Peak, e.Trough = max(e.Peak, *t.EffectiveRate), min(e.Trough, *t.EffectiveRate)
 				}
 			}
-			if e.PrevClose, err = m.Store.PriorWiseEffective(today); err != nil {
+			if e.PrevClose, err = m.Store.PriorWiseEffective(snap.Day); err != nil {
 				return nil, err
 			}
 			out = append(out, e)
@@ -65,27 +77,20 @@ func (m *Market) Entities() ([]Entity, error) {
 		return nil, err
 	}
 	for _, i := range list {
-		latest, err := m.Store.LatestPrice(i.ID)
+		c, err := m.dayPrices(i.ID, day, past)
 		if err != nil {
 			return nil, err
 		}
-		if latest == nil {
+		if c == nil {
 			continue
 		}
 		e := Entity{ID: i.ID, Category: kindCategory[i.Kind], Kind: i.Kind, Name: i.Name, Currency: i.Currency,
-			Current: latest.Price, Peak: latest.Price, Trough: latest.Price,
+			Current: c.Close, Peak: c.High, Trough: c.Low,
 			Markers: markers(fired, "inst:"+i.ID+":"), InDigest: i.IncludeInDigest}
 		if e.Category == "" {
 			e.Category = "Other"
 		}
-		rng, err := m.Store.DayRange(i.ID, today)
-		if err != nil {
-			return nil, err
-		}
-		if rng != nil {
-			e.Peak, e.Trough = rng.High, rng.Low
-		}
-		prev, err := m.Store.PreviousClose(i.ID, today)
+		prev, err := m.Store.PreviousClose(i.ID, day)
 		if err != nil {
 			return nil, err
 		}
@@ -95,6 +100,24 @@ func (m *Market) Entities() ([]Entity, error) {
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// dayPrices is the close, high and low for day, or nil when there is no price.
+// Today comes from live ticks, past days from the daily history.
+func (m *Market) dayPrices(id, day string, past bool) (*store.Close, error) {
+	if past {
+		return m.Store.CloseOn(id, day)
+	}
+	latest, err := m.Store.LatestPrice(id)
+	if err != nil || latest == nil {
+		return nil, err
+	}
+	c := &store.Close{Close: latest.Price, High: latest.Price, Low: latest.Price}
+	rng, err := m.Store.DayRange(id, day)
+	if rng != nil {
+		c.High, c.Low = rng.High, rng.Low
+	}
+	return c, err
 }
 
 // Pct is the percentage change from b to a, or nil if it is undefined.

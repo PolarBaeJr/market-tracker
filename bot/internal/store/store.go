@@ -89,11 +89,6 @@ CREATE TABLE IF NOT EXISTS alerts_state (
   fired_at TEXT,
   PRIMARY KEY (ymd, kind, scope)
 );
--- One row per scheduled post that has been sent (or attempted).
-CREATE TABLE IF NOT EXISTS post_claims (
-  key TEXT PRIMARY KEY,
-  claimed_at TEXT NOT NULL
-);
 -- Embeds behind the Prev/Next buttons on digest and hourly messages.
 CREATE TABLE IF NOT EXISTS paged_messages (
   token TEXT PRIMARY KEY,

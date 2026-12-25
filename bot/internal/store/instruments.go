@@ -191,6 +191,11 @@ func (s *Store) Closes(id string) ([]Close, error) {
 	return collect(s, scanClose, closeQuery+` ORDER BY date`, id)
 }
 
+// CloseOn returns day's row, or nil.
+func (s *Store) CloseOn(id, day string) (*Close, error) {
+	return first(s, scanClose, closeQuery+` AND date=?`, id, day)
+}
+
 // ClosesBefore returns daily history strictly before day.
 func (s *Store) ClosesBefore(id, day string) ([]Close, error) {
 	return collect(s, scanClose, closeQuery+` AND date<? ORDER BY date`, id, day)

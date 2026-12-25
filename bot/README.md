@@ -10,16 +10,17 @@ All times are America/Toronto (override with `TZ`).
 |---|---|
 | On start and 9:00 daily | Full run: BoC rates, FRED oil, Wise quote, news. If it fails it retries every 15 minutes. |
 | Every 15 minutes | Refresh prices, Wise and oil, then check for new highs and lows |
-| Every hour | Hourly snapshot, only in servers that ran `/digest hourly state:on` |
-| 16:00 Mon to Fri | Market-close digest |
+| Every hour | Update the hourly message, only in servers that ran `/digest hourly state:on` |
+| 16:00 Mon to Fri | Update the market-close digest message |
 
 ## How duplicate posts are prevented
 
-- **Live message**: one per channel per day, edited in place. A new one is created only if Discord says the old one was deleted. If an edit fails for any other reason, the bot waits for the next tick.
-- **Unclear sends**: if a send times out, the next tick searches the channel for the message before posting. This needs the Read Message History permission.
-- **Digest and hourly**: one message each, with Prev/Next buttons when there are several pages. Each scheduled post is claimed in the database first, so restarts cannot repeat it.
+- **One message each**: every channel has one live message, and one digest and one hourly message if used. Each is edited forever, across days and restarts. A new one is created only if Discord says the old one was deleted. If an edit fails for any other reason, the bot waits for the next run.
+- **Unclear sends**: if a send times out, the next run searches the channel for the message before posting. This needs the Read Message History permission.
+- **Pages**: longer content uses Prev/Next buttons on the same message.
 - **One process**: jobs run one after another, and a file lock covers CLI commands run at the same time.
-- **Old messages**: buttons on a previous day's message point to today's message and change nothing.
+- **Previous days**: the History button on the live message opens a private view, with a menu and Older/Newer buttons. It adds nothing to the channel.
+- **Old copies**: buttons on a leftover live message point to the current one and change nothing.
 
 ## Configuration
 

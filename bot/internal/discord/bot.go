@@ -46,7 +46,7 @@ func New(cfg Config, m *market.Market) (*Bot, error) {
 		Game:   discordgo.Activity{Name: "the market", Type: discordgo.ActivityTypeWatching},
 	}
 	// discordgo resends a request after a 502, but Discord may already have
-	// created the message by then. Retrying is handled in PublishLive.
+	// created the message by then. Retrying is handled in upsert.
 	s.MaxRestRetries = 0
 	b := &Bot{cfg: cfg, s: s, market: m, store: m.Store}
 	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
@@ -236,13 +236,6 @@ func apiCode(err error) int {
 		return re.Message.Code
 	}
 	return 0
-}
-
-// rejected reports whether Discord definitely refused the request. Timeouts
-// and 5xx responses are ambiguous: the message may exist anyway.
-func rejected(err error) bool {
-	var re *discordgo.RESTError
-	return errors.As(err, &re) && re.Response != nil && re.Response.StatusCode < 500
 }
 
 // lock holds an exclusive file lock, so the server and any CLI command run

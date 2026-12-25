@@ -25,8 +25,8 @@ const usage = `usage: market-tracker <command>
 
   serve                      run everything (default)
   daily | tick               run one collection pass
-  digest [--dry-run|--force] post today's digest (once per day unless --force)
-  hourly                     post the hourly snapshot to opted-in servers
+  digest [--dry-run]         update the digest message
+  hourly                     update the hourly message in opted-in servers
   quote AMOUNT               convert an HKD amount at today's rates
   export [PATH]              write the dashboard JSON
   backfill [--days N] [--force]
@@ -84,7 +84,7 @@ func run(cmd string, args []string) error {
 		return a.Tick()
 	case "digest":
 		fs := flag.NewFlagSet("digest", flag.ContinueOnError)
-		dry, force := fs.Bool("dry-run", false, "print only"), fs.Bool("force", false, "post even if already posted")
+		dry := fs.Bool("dry-run", false, "print only")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
@@ -95,15 +95,15 @@ func run(cmd string, args []string) error {
 		if a.Bot == nil {
 			return errors.New("DISCORD_BOT_TOKEN not set")
 		}
-		n, err := a.Bot.PostDigest(!*force)
-		fmt.Printf("posted to %d channel(s)\n", n)
+		ch, err := a.Bot.PostDigest()
+		fmt.Printf("targeted %d channel(s)\n", len(ch))
 		return err
 	case "hourly":
 		if a.Bot == nil {
 			return errors.New("DISCORD_BOT_TOKEN not set")
 		}
-		n, err := a.Bot.PostHourly()
-		fmt.Printf("posted to %d channel(s)\n", n)
+		ch, err := a.Bot.PostHourly()
+		fmt.Printf("targeted %d channel(s)\n", len(ch))
 		return err
 	case "register":
 		if a.Bot == nil {

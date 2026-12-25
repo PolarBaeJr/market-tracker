@@ -169,8 +169,12 @@ func setup(t *testing.T, cfg Config, instruments int) (*Bot, *fakeDiscord) {
 
 // press simulates a button click and returns the first response.
 func press(b *Bot, id string) *discordgo.InteractionResponse {
+	return pressOn(b, "", id)
+}
+
+func pressOn(b *Bot, message, id string) *discordgo.InteractionResponse {
 	return send(b, &discordgo.Interaction{
-		Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: id},
+		Type: discordgo.InteractionMessageComponent, Message: &discordgo.Message{ID: message}, Data: discordgo.MessageComponentInteractionData{CustomID: id},
 	})
 }
 

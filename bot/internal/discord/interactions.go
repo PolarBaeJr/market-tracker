@@ -276,17 +276,17 @@ func (r *request) digestNow(preview bool) (*reply, error) {
 		if err != nil {
 			return nil, err
 		}
-		msg, err := r.bot.pagedMessage(pages)
+		embed, components, err := r.bot.paged(newToken(), pages)
 		if err != nil {
 			return nil, err
 		}
-		return &reply{Embeds: msg.Embeds, Components: msg.Components}, nil
+		return &reply{Embeds: []*discordgo.MessageEmbed{embed}, Components: components}, nil
 	}
-	sent, err := r.bot.PostDigest(false)
+	channels, err := r.bot.PostDigest()
 	if err != nil {
 		return nil, err
 	}
-	return private(fmt.Sprintf("✅ Digest posted to %d channel(s).", sent)), nil
+	return private("✅ Digest updated in <#" + strings.Join(channels, ">, <#") + ">."), nil
 }
 
 func (r *request) digestSettings(action string, a args) (*reply, error) {
@@ -440,12 +440,23 @@ func (r *request) component() error {
 	action, rest := splitID(data.CustomID)
 	switch action {
 	case "alerts_track":
-		return r.respond(modal("alerts_track_submit:"+rest, "Track New Instrument", discordgo.TextInput{
+		return r.respond(modal("alerts_track_submit", "Track New Instrument", discordgo.TextInput{
 			CustomID: "symbol", Style: discordgo.TextInputShort, Label: "Symbol or name",
 			Placeholder: "e.g. AAPL · bitcoin · 0700.HK · CATL", Required: true, MaxLength: 64,
 		}))
 	case "alerts_refresh", "alerts_page", "alerts_filter", "alerts_clear_filter":
 		return r.liveButton(action, rest)
+	case "history":
+		return r.history("", 0, r.message)
+	case "history_page", "history_older", "history_newer":
+		day, page := splitID(rest)
+		n, _ := strconv.Atoi(page)
+		return r.history(day, n, r.update)
+	case "history_pick":
+		if len(data.Values) != 1 {
+			return r.message(private("⚠️ Invalid choice."))
+		}
+		return r.history(data.Values[0], 0, r.update)
 	case "pages":
 		return r.turnPage(rest)
 	case "track_pick":
@@ -456,30 +467,28 @@ func (r *request) component() error {
 	return r.respond(&response{Type: discordgo.InteractionResponseDeferredMessageUpdate})
 }
 
-// stale answers clicks on an earlier day's message. Rendering today's data into
-// it would leave two copies of the current embed in the channel.
-func (r *request) stale(day string) error {
-	text := "This message is from " + day + ". Today's live message appears once today's first alert fires."
-	id, err := r.bot.store.Setting(liveKey(r.ChannelID, r.bot.market.Today()))
+// stale answers clicks on a leftover copy of the live message, pointing to the
+// one the bot keeps editing. It reports whether it replied.
+func (r *request) stale() (bool, error) {
+	id, err := r.bot.store.Setting(messageKey("live", r.ChannelID))
 	if err != nil {
-		return r.finish(nil, err)
+		return true, r.finish(nil, err)
 	}
-	if id != "" {
-		text = fmt.Sprintf("This message is from %s. Today's is here: https://discord.com/channels/%s/%s/%s",
-			day, cmp.Or(r.GuildID, "@me"), r.ChannelID, id)
+	if id == "" || r.Message == nil || r.Message.ID == id {
+		return false, nil
 	}
-	return r.message(private(text))
+	return true, r.message(private(fmt.Sprintf("This is an old copy. The live message is here: https://discord.com/channels/%s/%s/%s",
+		cmp.Or(r.GuildID, "@me"), r.ChannelID, id)))
 }
 
-func (r *request) liveButton(action, rest string) error {
+func (r *request) liveButton(action, arg string) error {
 	st := r.bot.store
-	day, arg := splitID(rest)
-	if day != r.bot.market.Today() {
-		return r.stale(day)
+	if done, err := r.stale(); done || err != nil {
+		return err
 	}
 	switch action {
 	case "alerts_filter":
-		return r.respond(modal("alerts_filter_submit:"+day, "Filter Live Alerts", discordgo.TextInput{
+		return r.respond(modal("alerts_filter_submit", "Filter Live Alerts", discordgo.TextInput{
 			CustomID: "query", Style: discordgo.TextInputShort, Label: "Name or category contains",
 			Placeholder: "e.g. bitcoin · hkd · stocks", MaxLength: 64,
 		}))
@@ -496,11 +505,11 @@ func (r *request) liveButton(action, rest string) error {
 		}
 		return r.finish(d, nil)
 	case "alerts_page":
-		if err := st.SetSetting(pageKey(r.ChannelID, day), arg); err != nil {
+		if err := st.SetSetting(pageKey(r.ChannelID), arg); err != nil {
 			return r.finish(nil, err)
 		}
 	case "alerts_clear_filter":
-		if err := st.DeleteSettings(filterKey(r.ChannelID, day), pageKey(r.ChannelID, day)); err != nil {
+		if err := st.DeleteSettings(filterKey(r.ChannelID), pageKey(r.ChannelID)); err != nil {
 			return r.finish(nil, err)
 		}
 	}
@@ -525,6 +534,68 @@ func (r *request) updateLive() error {
 		return r.finish(nil, err)
 	}
 	return r.update(d)
+}
+
+// history shows a past day in a message only the user can see. An empty day
+// means the most recent one.
+func (r *request) history(day string, page int, deliver func(*reply) error) error {
+	d, err := r.historyReply(day, page)
+	if err != nil {
+		return r.finish(nil, err)
+	}
+	return deliver(d)
+}
+
+func (r *request) historyReply(day string, page int) (*reply, error) {
+	m, today := r.bot.market, r.bot.market.Today()
+	recent, err := m.Store.DaysBefore(today, 25) // the most a menu can hold
+	if err != nil {
+		return nil, err
+	}
+	if len(recent) == 0 {
+		return private("No previous days recorded yet."), nil
+	}
+	day = cmp.Or(day, recent[0])
+	date, err := store.ParseDay(day)
+	if err != nil {
+		return nil, err
+	}
+	entities, err := m.EntitiesOn(day)
+	if err != nil {
+		return nil, err
+	}
+	before, err := m.Store.DaysBefore(day, 1)
+	if err != nil {
+		return nil, err
+	}
+	newer, err := m.Store.DayAfter(day, today)
+	if err != nil {
+		return nil, err
+	}
+	older := strings.Join(before, "")
+	pages := render.History(entities, date)
+	page = max(0, min(page, len(pages)-1))
+
+	var options []discordgo.SelectMenuOption
+	for _, o := range recent {
+		t, err := store.ParseDay(o)
+		if err != nil {
+			continue
+		}
+		options = append(options, discordgo.SelectMenuOption{Label: t.Format("Mon Jan 02, 2006"), Value: o, Default: o == day})
+	}
+	d := private("")
+	d.Embeds = pages[page : page+1]
+	d.Components = append([]discordgo.MessageComponent{
+		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: "history_pick", Placeholder: "Jump to a recent day…", Options: options},
+		}},
+		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			button("◀ Older day", "history_older:"+older+":0", "", discordgo.PrimaryButton, older == ""),
+			button("Newer day ▶", "history_newer:"+newer+":0", "", discordgo.PrimaryButton, newer == ""),
+		}},
+	}, pager("history_page:"+day, page, len(pages))...)
+	return d, nil
 }
 
 func (r *request) turnPage(rest string) error {
@@ -577,7 +648,7 @@ func (r *request) picked(token string, values []string) error {
 
 func (r *request) modal() error {
 	data := r.ModalSubmitData()
-	action, day := splitID(data.CustomID)
+	action, _ := splitID(data.CustomID)
 	value := ""
 	for _, row := range data.Components {
 		if ar, ok := row.(*discordgo.ActionsRow); ok {
@@ -595,13 +666,10 @@ func (r *request) modal() error {
 		}
 		return r.finish(r.track(value, pick{}))
 	case "alerts_filter_submit":
-		if day != r.bot.market.Today() {
-			return r.stale(day)
-		}
 		st := r.bot.store
-		err := st.DeleteSettings(filterKey(r.ChannelID, day), pageKey(r.ChannelID, day))
+		err := st.DeleteSettings(filterKey(r.ChannelID), pageKey(r.ChannelID))
 		if err == nil && value != "" {
-			err = st.SetSetting(filterKey(r.ChannelID, day), value)
+			err = st.SetSetting(filterKey(r.ChannelID), value)
 		}
 		if err != nil {
 			return r.finish(nil, err)

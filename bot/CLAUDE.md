@@ -18,7 +18,7 @@ The user has HKD funds in HSBC HK and is converting to CAD over several months v
 
 ## Rules to keep
 
-- **Never post on uncertainty.** A failed edit is not a reason to send a new message; only error 10008 (Unknown Message) is. New scheduled posts go through `postOnce`. `publish_test.go` covers this.
+- **Never post on uncertainty.** A failed edit is not a reason to send a new message; only error 10008 (Unknown Message) is. Every kind of post is one message per channel, edited forever through `publish`. `publish_test.go` covers this.
 - Reply to interactions within 3 seconds. Call `later` before any network work.
 - The store uses a single connection, so do not query while iterating over rows.
 - Timestamps use `store.Stamp` (fixed-width UTC) because they are compared as strings. Days are local dates.

@@ -101,22 +101,21 @@ func TestGuildsSharingAChannelPostOnce(t *testing.T) {
 	}
 }
 
-func TestDigestIsOneMessagePerDay(t *testing.T) {
+func TestDigestIsOneMessageForever(t *testing.T) {
 	b, f := setup(t, oneChannel, 30)
 	pages, err := b.DigestPages()
 	if err != nil || len(pages) < 2 {
 		t.Fatalf("want a multi-page digest, got %d pages (%v)", len(pages), err)
 	}
-	for range 3 {
-		if _, err := b.PostDigest(true); err != nil {
+	for day := range 3 {
+		b.market.Now = func() time.Time { return noon.AddDate(0, 0, day) }
+		if _, err := b.PostDigest(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n := f.count("c1"); n != 1 {
-		t.Fatalf("%d messages, want 1", n)
-	}
-	if n := len(f.channels["c1"][0].Embeds); n != 1 {
-		t.Fatalf("%d embeds, want 1", n)
+	command(b, "digest", subcommand("now"))
+	if f.count("c1") != 1 || f.edits != 3 || len(f.channels["c1"][0].Embeds) != 1 {
+		t.Fatalf("messages=%d edits=%d, want 1 and 3", f.count("c1"), f.edits)
 	}
 	// The remaining pages are reachable through the buttons.
 	raw := string(f.channels["c1"][0].Components)
@@ -131,53 +130,68 @@ func TestDigestIsOneMessagePerDay(t *testing.T) {
 	}
 }
 
-func TestDigestRetriesOnlyWhenDefinitelyRejected(t *testing.T) {
+func TestLiveMessageCarriesOverDays(t *testing.T) {
 	b, f := setup(t, oneChannel, 1)
-	f.failSend = 403
-	if _, err := b.PostDigest(true); err == nil {
-		t.Fatal("expected an error")
+	for day := range 4 {
+		b.market.Now = func() time.Time { return noon.AddDate(0, 0, day) }
+		if err := b.CheckAlerts(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	f.failSend = 0
-	f.loseReply = true
-	b.PostDigest(true) // created, but the reply never arrives
-	f.loseReply = false
-	b.PostDigest(true)
-	if n := f.count("c1"); n != 1 {
-		t.Fatalf("%d messages, want 1", n)
+	if f.count("c1") != 1 || f.edits != 3 {
+		t.Fatalf("messages=%d edits=%d, want 1 and 3", f.count("c1"), f.edits)
+	}
+	// FX stays visible before the new day's first snapshot.
+	e := f.channels["c1"][0].Embeds[0]
+	if !strings.Contains(e["description"].(string), "Mar 07") || !strings.Contains(e["fields"].([]any)[0].(map[string]any)["name"].(string), "HKD/CAD") {
+		t.Fatalf("got %v", e)
+	}
+}
+
+func TestExistingMessagesAreAdopted(t *testing.T) {
+	b, f := setup(t, oneChannel, 1)
+	for i, title := range []string{"📊 Market close — Tue", "📊 Live Market Snapshot"} {
+		f.channels["c1"] = append(f.channels["c1"], &fakeMessage{ID: string(rune('a' + i)), Author: map[string]any{"id": "bot"},
+			Embeds: []map[string]any{{"title": title}}})
+	}
+	if err := b.CheckAlerts(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.PostDigest(); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("c1") != 2 || f.edits != 2 {
+		t.Fatalf("messages=%d edits=%d, want 2 and 2", f.count("c1"), f.edits)
 	}
 }
 
 func TestHourlyNeedsOptIn(t *testing.T) {
 	// DISCORD_CHANNEL_ID used to switch hourly posts on with no way off.
 	b, f := setup(t, oneChannel, 30)
-	if n, err := b.PostHourly(); n != 0 || err != nil {
-		t.Fatalf("posted %d (%v) without opt-in", n, err)
+	if n, err := b.PostHourly(); len(n) != 0 || err != nil {
+		t.Fatalf("posted %d (%v) without opt-in", len(n), err)
 	}
 	command(b, "digest", subcommand("hourly", "state", "on"))
 	b.PostHourly()
-	b.PostHourly()
-	if n := f.count("c1"); n != 1 {
-		t.Fatalf("%d messages in one hour, want 1", n)
-	}
 	b.market.Now = func() time.Time { return noon.Add(time.Hour) }
 	b.PostHourly()
-	if n := f.count("c1"); n != 2 {
-		t.Fatalf("%d messages after two hours, want 2", n)
+	if n := f.count("c1"); n != 1 || f.edits != 1 {
+		t.Fatalf("messages=%d edits=%d, want 1 and 1", n, f.edits)
 	}
 	command(b, "digest", subcommand("hourly", "state", "off"))
 	b.market.Now = func() time.Time { return noon.Add(2 * time.Hour) }
 	b.PostHourly()
-	if n := f.count("c1"); n != 2 {
-		t.Fatalf("posted after opting out")
+	if f.edits != 1 {
+		t.Fatalf("updated after opting out")
 	}
 }
 
-func TestClickOnOldMessageLeavesItAlone(t *testing.T) {
+func TestClickOnOldCopyPointsToLiveMessage(t *testing.T) {
 	b, f := setup(t, oneChannel, 1)
 	b.CheckAlerts()
 	id := f.channels["c1"][0].ID
 	for _, action := range []string{"alerts_refresh:2026-03-03", "alerts_page:2026-03-03:1", "alerts_filter:2026-03-03"} {
-		r := press(b, action)
+		r := pressOn(b, "old", action)
 		if r.Type != discordgo.InteractionResponseChannelMessageWithSource || r.Data.Flags != discordgo.MessageFlagsEphemeral || !strings.Contains(r.Data.Content, id) {
 			t.Errorf("%s: got %+v", action, r)
 		}
@@ -190,7 +204,7 @@ func TestClickOnOldMessageLeavesItAlone(t *testing.T) {
 func TestRefreshButton(t *testing.T) {
 	b, f := setup(t, oneChannel, 1)
 	b.CheckAlerts()
-	if r := press(b, "alerts_refresh:2026-03-04"); r.Type != discordgo.InteractionResponseDeferredMessageUpdate {
+	if r := pressOn(b, f.channels["c1"][0].ID, "alerts_refresh"); r.Type != discordgo.InteractionResponseDeferredMessageUpdate {
 		t.Fatalf("got %+v", r)
 	}
 	if f.count("c1") != 1 || len(f.webhook) != 1 || len(f.webhook[0]["embeds"].([]any)) != 1 {
@@ -243,5 +257,49 @@ func TestCommandDefinitionsFitDiscordLimits(t *testing.T) {
 	}
 	if n := len([]rune(helpText)); n > 2000 {
 		t.Errorf("help is %d characters", n)
+	}
+}
+
+func TestHistoryIsPrivate(t *testing.T) {
+	b, f := setup(t, oneChannel, 30)
+	b.CheckAlerts()
+	b.market.Now = func() time.Time { return noon.AddDate(0, 0, 1) }
+	b.CheckAlerts()
+	edits := f.edits
+
+	r := press(b, "history")
+	if r.Type != discordgo.InteractionResponseChannelMessageWithSource || r.Data.Flags != discordgo.MessageFlagsEphemeral {
+		t.Fatalf("not private: %+v", r)
+	}
+	has := func(r *discordgo.InteractionResponse, date, value string) {
+		t.Helper()
+		e := r.Data.Embeds[0]
+		if !strings.Contains(e.Description, date) || !strings.Contains(e.Fields[0].Value, value) {
+			t.Fatalf("want %s with %s, got %s %s", date, value, e.Description, e.Fields[0].Value)
+		}
+		// Discord rejects repeated ids and more than five rows.
+		seen := map[string]bool{}
+		for _, row := range r.Data.Components {
+			for _, c := range row.(discordgo.ActionsRow).Components {
+				if btn, ok := c.(discordgo.Button); ok {
+					if seen[btn.CustomID] {
+						t.Errorf("repeated id %s", btn.CustomID)
+					}
+					seen[btn.CustomID] = true
+				}
+			}
+		}
+	}
+	has(r, "Mar 04", "0.17500")
+	r = press(b, "history_older:2026-03-03:0")
+	if r.Type != discordgo.InteractionResponseUpdateMessage {
+		t.Fatalf("got %+v", r)
+	}
+	has(r, "Mar 03", "0.17000")
+	if r = press(b, "history_page:2026-03-04:1"); !strings.Contains(r.Data.Embeds[0].Footer.Text, "Page 2") {
+		t.Fatalf("got %s", r.Data.Embeds[0].Footer.Text)
+	}
+	if f.count("c1") != 1 || f.edits != edits {
+		t.Fatal("history touched the channel")
 	}
 }

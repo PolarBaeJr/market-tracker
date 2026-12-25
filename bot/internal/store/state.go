@@ -64,24 +64,6 @@ func (s *Store) AlertsOn(day string) ([]FiredAlert, error) {
 		`SELECT kind, scope, COALESCE(value,0) FROM alerts_state WHERE substr(ymd,1,10)=?`, day)
 }
 
-// ----- post claims -----
-
-// Claim atomically reserves key and reports whether the caller won it. Each
-// scheduled post claims its slot before sending, so a restart or a second
-// process cannot send it again.
-func (s *Store) Claim(key string) (bool, error) {
-	if _, err := s.db.Exec(`DELETE FROM post_claims WHERE claimed_at<?`, Stamp(time.Now().AddDate(0, 0, -30))); err != nil {
-		return false, err
-	}
-	return changed(s.db.Exec(`INSERT OR IGNORE INTO post_claims (key, claimed_at) VALUES (?,?)`, key, Stamp(time.Now())))
-}
-
-// Unclaim releases key after a post that definitely did not go out.
-func (s *Store) Unclaim(key string) error {
-	_, err := s.db.Exec(`DELETE FROM post_claims WHERE key=?`, key)
-	return err
-}
-
 // ----- interactive state -----
 
 // SavePages stores the rendered pages of a digest or hourly message.

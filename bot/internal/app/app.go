@@ -110,13 +110,7 @@ func (a *App) Daily() error {
 
 // Tick is the light refresh that runs every 15 minutes.
 func (a *App) Tick() error {
-	err := errors.Join(a.Market.TickInstruments(), a.Market.TickFX())
-	// The first alert of a day waits for that day's snapshot.
-	ok, err2 := a.Market.Store.HasSnapshot(a.Market.Today())
-	if ok {
-		err2 = a.checkAlerts()
-	}
-	return errors.Join(err, err2, a.Market.Export(a.DataFile()))
+	return errors.Join(a.Market.TickInstruments(), a.Market.TickFX(), a.checkAlerts(), a.Market.Export(a.DataFile()))
 }
 
 // step runs one job, logging errors and surviving panics.
@@ -179,7 +173,7 @@ func (a *App) schedule(ctx context.Context) {
 			step("hourly", func() error { _, err := a.Bot.PostHourly(); return err })
 		}
 		if j.digest {
-			step("digest", func() error { _, err := a.Bot.PostDigest(true); return err })
+			step("digest", func() error { _, err := a.Bot.PostDigest(); return err })
 		}
 	}
 }

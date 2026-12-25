@@ -13,6 +13,5 @@ deploy/.env
 coverage/
 *.local
 .vite/
-__pycache__/
-*.pyc
 bot/instruments.toml
+/bot/market-tracker

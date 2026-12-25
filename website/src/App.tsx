@@ -76,7 +76,7 @@ function EmptyState({ message }: { message: string }) {
               borderRadius: "var(--radius-sm)",
               color: "var(--fg)",
               fontSize: "var(--type-sm)",
-            }}>python3 build_data.py</pre>
+            }}>market-tracker daily</pre>
             <p className="panel__sub" style={{ marginTop: 12 }}>
               The bot must have run for at least a few days so there are snapshots in <code>~/fx_monitor/snapshots/</code>.
             </p>

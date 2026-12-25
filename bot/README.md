@@ -1,88 +1,76 @@
-# fx-monitor
+# market-tracker bot
 
-Daily and intraday monitor for HKD-to-CAD conversion timing. Stdlib-only Python. Production deploy is Docker on a Raspberry Pi; the dashboard at `https://market.polardev.org/` reads the same SQLite database.
+Watches HKD to CAD conversion timing, plus stocks, crypto and oil. One Go binary (using [discordgo](https://github.com/bwmarrin/discordgo)) collects the data, runs the schedule, talks to Discord and serves the dashboard at `https://market.polardev.org/`.
 
-## What it does
+## Schedule
 
-- **9 AM Toronto** (cron in container): full run. Pulls BoC FX, FRED oil, a Wise quote, and Google News headlines. Writes today's row to SQLite.
-- **Every 15 minutes** (cron tick): refreshes Wise effective rate and oil. Appends to the intraday `wise_ticks` table when the quote moves. Tracks today's high water mark on Wise effective.
-- **Discord bot** (alerts): pings on new HKD/CAD highs/lows across 7d / 30d / 90d / 365d / all-time scopes, and on new Wise effective extremes. Deduped per day for FX, per hour for Wise.
+All times are America/Toronto (override with `TZ`).
 
-## Storage
+| When | What |
+|---|---|
+| On start and 9:00 daily | Full run: BoC rates, FRED oil, Wise quote, news. If it fails it retries every 15 minutes. |
+| Every 15 minutes | Refresh prices, Wise and oil, then check for new highs and lows |
+| Every hour | Hourly snapshot, only in servers that ran `/digest hourly state:on` |
+| 16:00 Mon to Fri | Market-close digest |
 
-Single SQLite database at `~/fx_monitor/market.db` (mounted volume in the container). Tables:
-- `snapshots` — one row per day with FX, oil, Wise headline, news count.
-- `news` — headlines per day.
-- `wise_ticks` — intraday Wise quote captures.
-- `alerts_state` — Discord dedupe.
+## How duplicate posts are prevented
 
-WAL mode so tick writes don't block the dashboard's reads.
-
-## Deployment
-
-The production deploy is **Docker on the Pi**. From the repo root:
-
-```bash
-rsync -av bot/ pi:/mnt/ssd/deploy/market-tracker/bot/ --exclude __pycache__
-ssh pi 'cd /mnt/ssd/deploy/market-tracker/deploy && docker compose build && docker compose --env-file .env up -d'
-```
-
-The Pi's `.env` holds `FRED_API_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`. Don't commit it.
+- **Live message**: one per channel per day, edited in place. A new one is created only if Discord says the old one was deleted. If an edit fails for any other reason, the bot waits for the next tick.
+- **Unclear sends**: if a send times out, the next tick searches the channel for the message before posting. This needs the Read Message History permission.
+- **Digest and hourly**: one message each, with Prev/Next buttons when there are several pages. Each scheduled post is claimed in the database first, so restarts cannot repeat it.
+- **One process**: jobs run one after another, and a file lock covers CLI commands run at the same time.
+- **Old messages**: buttons on a previous day's message point to today's message and change nothing.
 
 ## Configuration
 
-Constants in `src/fx_check.py`:
-
-| Constant | Purpose |
+| Variable | Purpose |
 |---|---|
-| `LOG_DIR` | Where logs live (default `~/fx_monitor`) |
-| `DISCORD_WEBHOOK` | Optional webhook for the legacy daily report (separate from alert bot) |
-| `NEWS_QUERIES` | Google News RSS search terms |
-| `WISE_SEND_AMOUNT_HKD` | Sample amount for the Wise quote (default 10000) |
+| `DISCORD_BOT_TOKEN` | Bot token. Without it only the dashboard runs. |
+| `DISCORD_CHANNEL_ID` | Optional. Sends alerts and digests for every server to this one channel. Does not turn on hourly posts. |
+| `DISCORD_APPLICATION_ID` | Optional. Looked up from the token when empty. |
+| `DISCORD_GUILD_ID` | Optional. Registers commands to one server (instant) instead of globally. |
+| `DISCORD_PUBLIC_KEY` | Only needed if the app has an Interactions Endpoint URL (see below). |
+| `FRED_API_KEY` | Oil prices |
+| `TWELVEDATA_API_KEY` | Optional extra quote source |
+| `DATA_DIR` | Database location (default `~/fx_monitor`, `/var/lib/fx_monitor` in Docker) |
+| `WEB_ROOT`, `LISTEN_ADDR` | Dashboard files and listen address |
 
-Required env vars (provided by `deploy/.env` on the Pi):
+**Slash commands** work two ways. If the Discord Developer Portal has an Interactions Endpoint URL set, Discord sends commands to `/interactions` and `DISCORD_PUBLIC_KEY` is required. If that field is empty, commands arrive over the gateway and nothing else is needed.
 
-| Var | Purpose |
-|---|---|
-| `FRED_API_KEY` | St Louis Fed API key for oil |
-| `DISCORD_BOT_TOKEN` | Bot token for alert pings |
-| `DISCORD_CHANNEL_ID` | Channel to post alerts to |
-| `TZ` | Container timezone (defaults to `America/Toronto`) |
+**Bot permissions**: View Channel, Send Messages, Embed Links, Read Message History.
+
+## Deployment
+
+Pushing to `main` builds `ghcr.io/polarbaejr/market-tracker` for arm64. To build on the Pi instead:
+
+```bash
+cd /mnt/ssd/deploy/market-tracker/deploy
+docker compose build && docker compose --env-file .env up -d
+```
+
+The database schema is the same as the Python version's, so the existing volume works unchanged.
 
 ## CLI
 
-Quote conversion using today's rates:
-
 ```bash
-python3 src/fx_check.py --quote 5000
+docker exec market-tracker market-tracker help
+docker exec market-tracker market-tracker quote 5000
+docker exec market-tracker market-tracker digest --dry-run
+docker exec market-tracker market-tracker instrument list
+docker exec market-tracker sqlite3 /var/lib/fx_monitor/market.db 'SELECT date, hkd_cad FROM snapshots ORDER BY date DESC LIMIT 10;'
+docker logs -f market-tracker
 ```
 
-Light tick-only run (oil + Wise refresh, no news, no daily snapshot rewrite):
+## Development
 
 ```bash
-python3 src/fx_check.py --tick
+cd bot
+go test ./...
+DATA_DIR=/tmp/market WEB_ROOT=../website/dist go run ./cmd/market-tracker
 ```
-
-Full daily run:
-
-```bash
-python3 src/fx_check.py
-```
-
-## Inspecting data
-
-On the Pi:
-
-```bash
-ssh pi 'docker exec market-tracker tail -f /var/lib/fx_monitor/cron.log'
-ssh pi 'docker exec market-tracker sqlite3 /var/lib/fx_monitor/market.db "SELECT date, hkd_cad, wise_effective_rate FROM snapshots ORDER BY date DESC LIMIT 10;"'
-```
-
-The dashboard JSON is written to `/usr/share/nginx/html/data/snapshots.json` inside the container after every cron run.
 
 ## Notes
 
-- Python 3.10+ required (uses `dict | None` syntax).
-- BoC publishes the prior business day's noon rate, so a 9 AM cron run sees yesterday's official rate. Wise gives intraday movement.
-- Yahoo's chart endpoint rate-limits Pi-class IPs; we use FRED instead. FRED's series have a 1-3 day publication lag.
-- The Wise gateway endpoint is unofficial; the code degrades gracefully if it changes.
+- BoC publishes the previous business day's rate, so the 9:00 run sees yesterday's. Wise provides intraday movement. FRED lags 1 to 3 days.
+- The Wise comparison and Yahoo chart endpoints are unofficial and can break. A failed source is logged and skipped.
+- Instruments with source `yfinance` are fetched from Yahoo's chart API directly. The name is kept so existing rows keep working.

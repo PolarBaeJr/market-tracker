@@ -10,6 +10,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/build.yml'
+      - '.dockerignore'
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -17,7 +19,24 @@ permissions:
   packages: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: bot/go.mod
+          cache-dependency-path: bot/go.sum
+      - run: test -z "$(gofmt -l .)"
+        working-directory: bot
+      - run: go vet ./...
+        working-directory: bot
+      - run: go test -race ./...
+        working-directory: bot
+
   build:
+    needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

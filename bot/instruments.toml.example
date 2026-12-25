@@ -1,10 +1,9 @@
 # Market Tracker — instruments + holdings config.
 #
-# This file is auto-seeded into /var/lib/fx_monitor/instruments.toml on
-# first container start. Edit that path on the Pi (mounted in the volume),
-# then re-sync:
-#   docker exec market-tracker python3 /app/bot/src/instruments_pipeline.py --sync
-# or simply restart the container — sync runs on every boot.
+# Copied to /var/lib/fx_monitor/instruments.toml on first container start and
+# loaded only while the database has no instruments. After that, manage the
+# watchlist with slash commands or the CLI. To replace everything from a file:
+#   docker exec market-tracker market-tracker sync /var/lib/fx_monitor/instruments.toml
 #
 # Each [[instrument]] declares something to fetch quotes for.
 # Each [[holding]] declares a position you own (shares + avg cost).
@@ -20,8 +19,8 @@
 #
 # Known to NOT work on free Stooq (returns N/D):
 #   TSX (.ca / .to), SGX (.sg), KRX (.kr), Korean indices, ^N225, ^GSPC.
-# If you need these, sign up for Twelve Data (800 req/day free) and ask
-# Claude to add the twelvedata source module.
+# For these, use source = "yfinance" with Yahoo's symbol (SHOP.TO, D05.SI),
+# or source = "twelvedata" with TWELVEDATA_API_KEY set.
 
 [[instrument]]
 id = "stooq:aapl.us"
@@ -108,7 +107,7 @@ include_in_digest = true
 #
 # Or from the Pi over SSH:
 #
-#   ssh pi-remote 'docker exec market-tracker python3 /app/bot/src/manage.py \
+#   ssh pi-remote 'docker exec market-tracker market-tracker \
 #     holding set stooq:aapl.us --shares 10 --cost 175.50'
 #
 # This TOML is only used for the *first* boot of the container. After the
